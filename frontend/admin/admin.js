@@ -79,7 +79,7 @@ function overview(d){
     ['注册用户',num(d.users.total),'剩余积分 '+num(d.users.balance),'users'],
     ['累计微信实收',money(d.paid.amount),'已支付 '+num(d.paid.total)+' 笔','orders'],
     ['可用 Muse 账号',d.pool.available+' / '+d.pool.total,'不含独立在线模型','pool'],
-    ['进行中任务',num(d.jobs.active),'待人工核对 '+num(d.jobs.review)+' 笔','jobs']
+    ['进行中任务',num(d.jobs.active),'待人工核对 '+num(d.jobs.review)+' 笔 · Worker '+(d.worker?.alive?'在线':'离线'),'jobs']
   ]){
     const b=btn(cards,'',()=>navigate(where,where==='jobs'&&Number(d.jobs.review)?'review':''),'metric')
     b.append(el('span',{},label),el('b',{},value),el('small',{},info+'   ↗'))
@@ -103,11 +103,27 @@ function renderList(d){
   if(section==='orders')table(dest,['用户','订单号','金额','积分','状态','微信交易号','到账时间'],d.rows.map(o=>[person(o),o.id,money(o.amount),num(o.points),o.paid?badge('已支付','active'):badge('未到账','cooldown'),o.trade,o.paid]))
   if(section==='history')table(dest,['操作时间','用户','变动积分','调整前','调整后','操作人','说明'],d.rows.map(l=>[l.created_at,person(l),el('b',{class:l.delta>0?'plus':'minus'},(l.delta>0?'+':'')+num(l.delta)),num(l.old_balance),num(l.new_balance),l.operator_name,l.reason]))
   if(section==='jobs')table(dest,['任务','用户','类型','进度','积分','账号','提交时间','详情'],d.rows.map(j=>{
-    const details=el('div',{class:'row',style:'min-width:120px;white-space:normal;overflow-wrap:anywhere'})
-    if(j.error)details.append(el('small',{},j.error))
+    const details=el('div',{class:'row',style:'min-width:160px;white-space:normal;overflow-wrap:anywhere'})
+    if(j.remote)details.append(el('span',{class:'tag',title:'上游任务 ID'},'上游 '+j.remote))
+    if(Number(j.attempts)>1)details.append(el('span',{class:'tag'},'尝试 '+j.attempts+' 次'))
+    if(j.prompt)details.append(el('small',{title:j.prompt},j.prompt.length>60?j.prompt.slice(0,60)+'…':j.prompt))
+    if(j.error)details.append(el('small',{class:'error'},j.error))
+    if(j.state==='queued'){
+      btn(details,'取消退分',async()=>{
+        if(!confirm('确定取消 '+person(j)+' 的排队任务 #'+j.id+' 并退还 '+j.cost+' 积分？'))return
+        await api('job_cancel',{id:j.id});toast('已取消并退分');await refresh()
+      },'sm danger')
+    }
+    if(j.state==='running'||j.state==='poll'){
+      btn(details,'中断转核对',async()=>{
+        if(!confirm('将 '+person(j)+' 的进行中任务 #'+j.id+' 中断并转为待核对？转入后可释放节点锁定，再决定重试或退分。'))return
+        await api('job_force_review',{id:j.id});toast('已转为待核对');await refresh()
+      },'sm')
+    }
     if(j.state==='review'){
       for(const [name,op] of [['重试','job_retry'],['退积分','refund']])btn(details,name,async()=>{
-        if(!confirm('请先核实上游结果。确定对 '+person(j)+' 的任务 #'+j.id+' 执行'+name+'？涉及 '+j.cost+' 积分。'))return
+        const ref=j.remote?'（上游 ID: '+j.remote+'）':''
+        if(!confirm('请先核实上游结果'+ref+'。确定对 '+person(j)+' 的任务 #'+j.id+' 执行'+name+'？涉及 '+j.cost+' 积分。'))return
         await api(op,{id:j.id});toast('操作完成');await refresh()
       },'sm')
     }
@@ -138,7 +154,7 @@ async function navigate(to,filter='',search='',requestedPage=1){
   $('#listing').hidden=['home','pool','mail'].includes(to)
   $('#mailer').hidden=to!=='mail'
   $('#dashboard').hidden=to!=='home';$('#pool').hidden=to!=='pool'
-  $('#search').placeholder=to==='orders'?'用户、订单号或微信交易号':to==='jobs'?'用户或任务 ID':'用户名或用户 ID'
+  $('#search').placeholder=to==='orders'?'用户、订单号或微信交易号':to==='jobs'?'用户、任务 ID 或上游 ID':'用户名或用户 ID'
   $('#search').value=search;$('#data').replaceChildren();$('#total').textContent=''
   const select=$('#filter')
   select.hidden=!filters[to];select.replaceChildren(new Option('全部状态',''))
@@ -216,8 +232,8 @@ for(const [key,title] of Object.entries(titles)){
 $('#searchForm').onsubmit=safe(()=>{page=1;return refresh()})
 $('#filter').onchange=safe(()=>{page=1;return refresh()})
 $('#resetSearch').onclick=safe(()=>navigate(section))
-$('#prev').onclick=()=>{if(page>1){page--;safe(refresh)()}}
-$('#next').onclick=()=>{page++;safe(refresh)()}
+$('#prev').onclick=safe(async()=>{if(page>1){page--;await refresh()}})
+$('#next').onclick=safe(async()=>{page++;await refresh()})
 $('#reload').onclick=safe(()=>section==='pool'?renderPool():refresh())
 $('#checkAll').onclick=safe(async()=>{
   const result=await api('pool_check_all')

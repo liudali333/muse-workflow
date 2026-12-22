@@ -44,10 +44,10 @@ function syncTabs(){
   snapshotFlow()
   tabStrip.replaceChildren()
   for(const t of flowTabs){
-    const item=el('div',{class:'flowTab',draggable:'true'})
+    const item=el('div',{class:'flowTab'+(t.dirty?' dirty':''),draggable:'true'})
     const label=t.title.trim()||'未命名工作流'
     const tab=btn(item,label,()=>activateFlow(t))
-    tab.title=label;tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(t===activeFlow))
+    tab.title=label+(t.dirty?'（未保存）':'');tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(t===activeFlow))
     const close=btn(item,'×',()=>closeFlow(t))
     close.setAttribute('aria-label','关闭 '+label)
     item.ondragstart=e=>{dragFlow=t;e.dataTransfer.setData('text/plain',label);e.dataTransfer.effectAllowed='move'}

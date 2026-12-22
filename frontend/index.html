@@ -1,73 +1,131 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07090f">
 <title>Muse · 工作流</title>
-<style>
-*{box-sizing:border-box}body{margin:0;color:#efeff6;background:#121318;font:14px system-ui;overflow:hidden}
-header,nav,section{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{padding:14px 22px;background:#1b1c22;border-bottom:1px solid #31323b}strong{font-size:20px;letter-spacing:2px;color:#c4adff}
-button,input,select,textarea{font:inherit;border:1px solid #393a44;border-radius:9px;padding:8px 12px;background:#252630;color:inherit;max-width:100%}button{cursor:pointer}button:hover{border-color:#b79aff}.go{background:#b599ff;color:#171326;font-weight:650}.danger{border-color:#7a3644;color:#ff9dad}.sm{padding:4px 8px;font-size:12px}
-nav{padding:12px 20px}main{height:calc(100dvh - 135px);overflow:auto;background:radial-gradient(#34353e 1px,transparent 1px) 0 0/22px 22px}
-#stage{position:relative;width:3400px;height:3500px}article{position:absolute;width:272px;border:1px solid #42434f;border-radius:16px;background:#202128;padding:15px;box-shadow:0 14px 32px #0003}section{cursor:move;touch-action:none;margin-bottom:12px}textarea{width:100%;resize:vertical;background:#15161c;margin:8px 0;line-height:1.5}small,#hint{color:#afafbf}
-.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-footer{margin-top:8px;font-size:12px;color:#c9c9d8}footer .err{color:#ff9dad;margin-top:4px;word-break:break-word}footer a{color:#c4adff;text-decoration:none;display:inline-block;margin-top:4px}
-img,video{width:100%;max-height:210px;object-fit:contain;margin-top:8px;border-radius:8px;background:#0f1015}
-dialog{background:#202128;color:white;border:1px solid #444552;border-radius:16px;padding:24px;max-width:95vw}dialog::backdrop{background:#090911de}
-#auth form{display:grid;gap:14px;width:min(300px,74vw)}
-#poolModal{width:min(980px,95vw);max-height:88vh;overflow:auto}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:12px 0}
-.stat{background:#16171e;border:1px solid #323340;border-radius:10px;padding:10px 12px}.stat b{display:block;font-size:18px;margin-top:2px}
-.tabs{display:flex;gap:8px;margin:12px 0}
-.pool-table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
-.pool-table th,.pool-table td{border-bottom:1px solid #31323b;padding:8px 6px;text-align:left;vertical-align:top}
-.pool-table th{color:#afafbf;font-weight:500}
-.badge{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600}
-.b-active{background:#1d4232;color:#7ef0b5}.b-cooldown{background:#473818;color:#ffd275}.b-invalid{background:#4a1d27;color:#ff9dad}.b-disabled{background:#2f303c;color:#9c9dad}
-.tag{display:inline-block;padding:1px 6px;border-radius:6px;background:#2a2b38;color:#c9c9d8;font-size:11px;margin-right:4px}
-.pool-form{display:grid;gap:10px;background:#16171e;border:1px solid #323340;border-radius:12px;padding:14px;margin-top:10px}
-.pool-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
-#qr{background:white;width:fit-content;padding:12px;margin:16px auto}#toast{position:fixed;bottom:18px;left:20px;background:#442e69;padding:12px 16px;border-radius:10px;z-index:20;max-width:460px}#toast:empty{display:none}
-svg{position:absolute;pointer-events:none}aside{max-height:55vh;overflow:auto}aside button{display:block;width:100%;margin:6px 0;text-align:left}
-.rev-item{border:1px solid #393a44;border-radius:10px;padding:10px;margin:8px 0;background:#171820}
-.rev-item .row{margin-top:6px}.rev-item button{width:auto;display:inline-block;margin:0}
-@media(max-width:780px){main{height:60dvh}header,nav{padding:6px;gap:5px}button,input{padding:7px}}
-</style><link rel="stylesheet" href="canvas.css?v=tabs21">
-<header><strong>✦ MUSE</strong><div id="flowTabs" role="tablist" aria-label="工作流"></div><button id="newFlow" title="新建工作流">＋</button></header>
-<div id="flowDock"><button id="library" hidden>待核对</button><button id="importFlow">↑ 导入工作流</button><input hidden type="file" id="flowFile" accept=".json,application/json"><input id="title" value="未命名工作流" size="14">
-<button id="save">保存</button><button id="exportFlow">导出</button><input type="checkbox" id="shared" hidden><button hidden id="admin">发布为模板</button>
-<a id="adminLink" hidden href="/admin/" target="_blank" rel="noopener">管理后台</a><button hidden id="poolBtn">号池管理</button>
-<span id="account"></span><button class="go" id="pay">充值</button><button id="exit">退出</button></div>
+<link rel="stylesheet" href="canvas.css?v=glass1">
+</head>
+<body>
+<header>
+  <strong>✦ MUSE</strong>
+  <div id="flowTabs" role="tablist" aria-label="工作流"></div>
+  <button id="newFlow" title="新建工作流" aria-label="新建工作流">＋</button>
+</header>
 
-<div id="tools"><button id="chooseNode">＋ 添加节点</button><button id="queue" title="展开或收起右栏">侧栏</button><button id="fit" title="适配全部节点">适配</button><button id="minus" aria-label="缩小">−</button><button id="scale" title="恢复原始比例">100%</button><button id="plus" aria-label="放大">＋</button><button id="selectBox" aria-pressed="false">框选</button></div>
-<div id="hint">拖动空白处平移 · 滚轮缩放 · 拖动圆点连线</div><div id="marquee" hidden></div>
+<div id="flowDock">
+  <button id="library" hidden>待核对</button>
+  <button id="importFlow">↑ 导入</button>
+  <input hidden type="file" id="flowFile" accept=".json,application/json">
+  <input id="title" value="未命名工作流" size="14" aria-label="工作流名称">
+  <button id="save">保存</button>
+  <button id="exportFlow">导出</button>
+  <input type="checkbox" id="shared" hidden>
+  <button hidden id="admin">发布模板</button>
+  <a id="adminLink" hidden href="/admin/" target="_blank" rel="noopener">管理后台</a>
+  <button hidden id="poolBtn">号池管理</button>
+  <span id="account"></span>
+  <button class="go" id="pay">充值</button>
+  <button id="exit">退出</button>
+</div>
+
+<div id="tools">
+  <button id="chooseNode">＋ 添加节点</button>
+  <button id="queue" title="展开或收起右栏">侧栏</button>
+  <button id="fit" title="适配全部节点">适配</button>
+  <button id="minus" aria-label="缩小">−</button>
+  <button id="scale" title="恢复原始比例">100%</button>
+  <button id="plus" aria-label="放大">＋</button>
+  <button id="selectBox" aria-pressed="false">框选</button>
+</div>
+<div id="hint">拖动空白处平移 · 滚轮或双指缩放 · 拖动圆点连线</div>
+<div id="marquee" hidden></div>
+
 <div id="workspace">
-<div id="studio">
-<div id="switcher">
-<button id="fold" aria-label="折叠侧栏" aria-expanded="true">☰</button>
-<button data-panel="mine" title="我的工作流"><i></i><span>工作流</span></button>
-<button data-panel="models" title="模型列表"><i></i><span>模型</span></button>
-<button data-panel="templates" title="模板"><i></i><span>模板</span></button>
+  <div id="studio">
+    <div id="switcher">
+      <button id="fold" aria-label="折叠侧栏" aria-expanded="true">☰</button>
+      <button data-panel="mine" title="我的工作流"><i></i><span>工作流</span></button>
+      <button data-panel="models" title="模型列表"><i></i><span>模型</span></button>
+      <button data-panel="templates" title="模板"><i></i><span>模板</span></button>
+    </div>
+    <div id="drawer">
+      <div class="drawerHead">
+        <strong id="panelName">我的工作流</strong>
+        <button id="foldLeft" aria-label="收起">‹</button>
+      </div>
+      <input id="panelSearch" placeholder="搜索工作流" aria-label="搜索列表">
+      <div id="panelBody"></div>
+    </div>
+  </div>
 
+  <main><div id="stage"></div></main>
+
+  <div id="rail">
+    <div class="railTitle">节点地图 <small id="mapCount"></small><button id="mapFit">全览</button><button id="hideRail" aria-label="收起右栏">›</button></div>
+    <canvas id="miniMap" title="点击节点定位，拖动地图平移" aria-label="节点地图"></canvas>
+    <div class="railTitle">任务列表 <small id="counts"></small><button id="syncJobs">刷新</button></div>
+    <div id="jobTabs">
+      <button data-tab="all" aria-pressed="true">全部</button>
+      <button data-tab="active">进行中</button>
+      <button data-tab="done">已产出</button>
+    </div>
+    <div id="jobFeed"></div>
+  </div>
 </div>
-<div id="drawer"><div class="drawerHead"><strong id="panelName">我的工作流</strong><button id="foldLeft" aria-label="收起">‹</button></div>
-<input id="panelSearch" placeholder="搜索工作流" aria-label="搜索列表"><div id="panelBody"></div></div></div>
-<main><div id="stage"></div></main>
-<div id="rail">
-<div class="railTitle">节点地图 <small id="mapCount"></small><button id="mapFit">全览</button><button id="hideRail" aria-label="收起右栏">›</button></div>
-<canvas id="miniMap" title="点击节点定位，拖动地图平移" aria-label="节点地图"></canvas>
-<div class="railTitle">任务列表 <small id="counts"></small><button id="syncJobs">刷新</button></div>
-<div id="jobTabs"><button data-tab="all" aria-pressed="true">全部</button><button data-tab="active">进行中</button><button data-tab="done">已产出</button></div>
-<div id="jobFeed"></div></div></div>
-<dialog id="preview"><button id="closePreview">关闭</button><b id="previewTitle"></b><div id="viewer"></div></dialog>
-<dialog id="auth"><form method="post" novalidate>
-<strong>✦ MUSE 创作室</strong>
-<div id="authModes"><button type="button" aria-pressed="true">登录</button><button type="button" aria-pressed="false">注册</button></div>
-<input name="name" autocomplete="username" placeholder="邮箱或原用户名" aria-label="登录账号" required>
-<input type="password" name="password" autocomplete="current-password" placeholder="密码" required>
-<div id="signupFields" hidden>
-<input type="password" name="repeat" autocomplete="new-password" placeholder="再次输入密码">
-<div><input name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="邮箱验证码"><button type="button" id="sendCode">获取验证码</button></div>
-<small>验证码 10 分钟内有效。密码需 8–72 字节。</small>
-</div>
-<button disabled type="submit" class="go" id="authSubmit">登录</button><small role="status" id="error">登录组件加载中…</small></form></dialog>
-<dialog id="modal"><button style="float:right" id="close">关闭</button><h3 id="heading"></h3><aside></aside></dialog>
-<dialog id="poolModal"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Muse 号池管理</h3><div class="row"><button id="poolCheckAll">全部测活/保活</button><button id="poolRefresh">刷新</button><button id="poolClose">关闭</button></div></div><div id="poolBody"></div></dialog>
-<div id="toast"></div><script src="qr.js"></script><script src="pool-ui.js?v=diag12"></script><script src="app.js?v=restore22"></script><script src="auth.js?v=tabs21"></script><script src="story.js?v=tabs21"></script><script src="canvas.js?v=ports10"></script><script src="studio.js?v=tabs21"></script><script src="nodes.js?v=ports10"></script><script src="text-nodes.js?v=ports10"></script><script src="ports.js?v=ports10"></script><script src="flow-tabs.js?v=restore22"></script><script src="workflow.js?v=restore22"></script></html>
+
+<dialog id="preview">
+  <div class="dialogBar"><b id="previewTitle"></b><button id="closePreview">关闭</button></div>
+  <div id="viewer"></div>
+</dialog>
+
+<dialog id="auth">
+  <form method="post" novalidate>
+    <strong class="authBrand">✦ MUSE 创作室</strong>
+    <div id="authModes"><button type="button" aria-pressed="true">登录</button><button type="button" aria-pressed="false">注册</button></div>
+    <input name="name" autocomplete="username" placeholder="邮箱或原用户名" aria-label="登录账号" required>
+    <input type="password" name="password" autocomplete="current-password" placeholder="密码" required>
+    <div id="signupFields" hidden>
+      <input type="password" name="repeat" autocomplete="new-password" placeholder="再次输入密码">
+      <div><input name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="邮箱验证码"><button type="button" id="sendCode">获取验证码</button></div>
+      <small>验证码 10 分钟内有效。密码需 8–72 字节。</small>
+    </div>
+    <button disabled type="submit" class="go" id="authSubmit">登录</button>
+    <small role="status" id="error">登录组件加载中…</small>
+  </form>
+</dialog>
+
+<dialog id="modal">
+  <div class="dialogBar"><h3 id="heading"></h3><button id="close">关闭</button></div>
+  <aside></aside>
+</dialog>
+
+<dialog id="poolModal">
+  <div class="row dialogBar">
+    <h3>Muse 号池管理</h3>
+    <div class="row">
+      <button id="poolCheckAll">全部测活/保活</button>
+      <button id="poolRefresh">刷新</button>
+      <button id="poolClose">关闭</button>
+    </div>
+  </div>
+  <div id="poolBody"></div>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="qr.js"></script>
+<script src="pool-ui.js?v=glass1"></script>
+<script src="app.js?v=glass1"></script>
+<script src="auth.js?v=glass1"></script>
+<script src="story.js?v=glass1"></script>
+<script src="canvas.js?v=glass1"></script>
+<script src="studio.js?v=glass1"></script>
+<script src="nodes.js?v=glass1"></script>
+<script src="text-nodes.js?v=glass1"></script>
+<script src="ports.js?v=glass1"></script>
+<script src="flow-tabs.js?v=glass1"></script>
+<script src="workflow.js?v=glass1"></script>
+</body>
+</html>

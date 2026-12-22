@@ -98,8 +98,21 @@ function taskRow(j,n){
   if(inProgress(j)){
     const progress=el('progress',{'aria-label':jobStateText[j.state]})
     row.append(progress)
+    if(j.state==='queued'){
+      const actions=el('div',{class:'jobActions'})
+      btn(actions,'取消排队并退分',async()=>{
+        if(!confirm('取消排队中的任务 #'+j.id+' 并退还 '+j.cost+' 积分？'))return
+        await api('job_cancel',{id:j.id})
+        toast('已取消排队，积分已退还')
+        await refresh()
+      },'sm danger')
+      row.append(actions)
+    }
   }
   if(j.prompt)row.append(el('div',{class:'excerpt',title:j.prompt},j.prompt))
+  if(j.state==='queued'&&state.worker_alive===false){
+    row.append(el('div',{class:'jobError'},'未检测到 Worker 进程运行，请先启动 php backend/worker.php'))
+  }
   if(j.error)row.append(el('div',{class:'jobError'},j.error))
   if(j.state==='done'&&j.kind==='text'){textResult(row,j,n);return row}
   if(j.state==='done'){
@@ -111,7 +124,7 @@ function taskRow(j,n){
     media.src=url
     const actions=el('div',{class:'jobActions'})
     btn(actions,'放大预览',()=>{media.pause?.();previewJob(j)},'sm')
-    actions.append(el('a',{href:url,download:'muse_'+j.id+(j.kind==='image'?'.png':'.mp4')},'下载'))
+    actions.append(el('a',{href:url,download:'muse_'+j.id+jobExt(j)},'下载'))
     row.append(media,actions)
   }
   return row
@@ -125,7 +138,7 @@ function renderJobs(){
   const old=new Map(Array.from(feed.children,a=>[a.dataset.key,a]))
   const keep=new Set()
   rows.forEach((j,i)=>{
-    const n=find(j.node),key=JSON.stringify([id,j.id,j.state,j.error,j.attempts,n?.id,n?.title,nodes.indexOf(n)])
+    const n=find(j.node),key=JSON.stringify([id,j.id,j.state,j.error,j.attempts,n?.id,n?.title,nodes.indexOf(n),j.state==='queued'?!!state.worker_alive:null])
     const row=old.get(key)||taskRow(j,n)
     row.dataset.key=key;keep.add(row)
     if(feed.children[i]!==row)feed.insertBefore(row,feed.children[i]||null)
@@ -139,8 +152,38 @@ for(const tab of document.querySelectorAll('#jobTabs button'))tab.onclick=()=>{
   renderJobs();feed.scrollTop=0
 }
 
+function validateImportedGraph(list){
+  const byId=new Map(list.map(n=>[n.id,n]))
+  const color=new Map()
+  function dfs(nid){
+    color.set(nid,1)
+    for(const k of inputs(byId.get(nid))){
+      const st=color.get(k)||0
+      if(st===1)throw Error('不能循环连接')
+      if(st===0&&byId.has(k))dfs(k)
+    }
+    color.set(nid,2)
+  }
+  for(const n of list)if(!color.get(n.id))dfs(n.id)
+  const savedNodes=nodes
+  nodes=list
+  try{
+    for(const n of list){
+      if(n.kind==='output'){
+        const count=Math.max(1,inputs(n).length)
+        if(!Number.isInteger(n.channel)||n.channel<0||n.channel>=count)n.channel=0
+      }
+      for(const k of inputs(n)){
+        const a=byId.get(k)
+        if(!a)throw Error('连线引用的节点不存在')
+        checkConnection(a,n)
+      }
+    }
+  }finally{nodes=savedNodes}
+}
 function importWorkflow(data){
   if(Array.isArray(data))data={nodes:data}
+  if(Array.isArray(data?.nodes)&&!data.nodes.length)throw Error('工作流中没有节点')
   if(!data?.nodes?.[0]?.kind)return openStory(data)
   const source=data.nodes
   if(!Array.isArray(source)||source.length>40)throw Error('工作流最多支持 40 个节点')
@@ -153,7 +196,7 @@ function importWorkflow(data){
   list.forEach((n,i)=>{
     const a=source[i]
     n.ratio=['16:9','9:16','1:1'].includes(a.ratio)?a.ratio:'16:9'
-    if(a.kind==='output'&&Number.isInteger(a.channel))n.channel=a.channel
+    if(a.kind==='output'&&Number.isInteger(a.channel)&&a.channel>=0&&a.channel<Math.max(1,inputs(n).length))n.channel=a.channel
     if(a.generator===true)n.generator=true
     if(Number.isSafeInteger(a.assetNo))n.assetNo=a.assetNo
     if(!a.title)delete n.title
@@ -162,6 +205,7 @@ function importWorkflow(data){
     if(!a.w)delete n.w
     if(!a.h)delete n.h
   })
+  validateImportedGraph(list)
   beginTab()
   stamp++;nodes=list;id=version=0;dirty=true;selected.clear();state.jobs=[]
   $('#title').value=typeof data.title==='string'&&new TextEncoder().encode(data.title).length<=80&&data.title.trim()?data.title:'导入的工作流'
@@ -176,7 +220,7 @@ $('#flowFile').onchange=safe(async e=>{
   try{
     if(file.size>2000000)throw Error('文件超过 2 MB')
     importWorkflow(JSON.parse((await file.text()).replace(/^\uFEFF/,'')))
-  }catch(err){alert('导入失败，请选择工作流 JSON。'+err.message)}
+  }catch(err){toast('导入失败：'+err.message)}
 })
 $('#exportFlow').onclick=()=>{
   if(!nodes.length)return toast('请先添加节点')

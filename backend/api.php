@@ -14,7 +14,12 @@ if (isSqlite()) {
     ensureSqliteSchema();
 }
 
-session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax', 'use_strict_mode' => true]);
+session_start([
+    'cookie_httponly' => true,
+    'cookie_samesite' => 'Lax',
+    'cookie_secure' => isHttpsRequest(),
+    'use_strict_mode' => true,
+]);
 header('X-Content-Type-Options: nosniff');
 
 function serveFileWithRange(string $filePath): void {
@@ -30,7 +35,7 @@ function serveFileWithRange(string $filePath): void {
     $end = $size - 1;
     $status = 200;
 
-    if (!empty($_SERVER['HTTP_RANGE']) && preg_match('/^bytes=(\d*)-(\d*)$/', trim($_SERVER['HTTP_RANGE']), $m)) {
+    if (!empty($_SERVER['HTTP_RANGE']) && preg_match('/^bytes=(\d*)-(\d*)$/', trim($_SERVER['HTTP_RANGE']), $m) && ($m[1] !== '' || $m[2] !== '')) {
         if ($m[1] !== '') $start = (int)$m[1];
         if ($m[2] !== '') $end = min($end, (int)$m[2]);
         if ($m[1] === '' && $m[2] !== '') {
@@ -70,19 +75,37 @@ function serveFileWithRange(string $filePath): void {
 }
 
 function findReusableImageJob(int $uid, int $boardId, array $step): ?int {
-    if (!empty($step['assetSource'])) return null;
     $route = (int)($step['modelId'] ?? 0);
     $filter = $route ? "account_id=$route" : "NOT EXISTS (SELECT 1 FROM muse_accounts m WHERE m.id=jobs.account_id AND m.mode='model_image')";
-    $sql = "SELECT id FROM jobs WHERE $filter AND owner=? AND board=? AND node=? AND state='done' AND kind='image' AND "
+    $assetSource = !empty($step['assetSource']) ? (int)$step['assetSource'] : null;
+    $sourceCond = $assetSource !== null ? 'source_id=?' : 'source_id IS NULL';
+    $sql = "SELECT id FROM jobs WHERE $filter AND $sourceCond AND owner=? AND board=? AND node=? AND state='done' AND kind='image' AND "
         . binaryEq('prompt') . ' AND ratio=? ORDER BY id DESC LIMIT 1';
-    $found = query($sql, $uid, $boardId, $step['id'], $step['prompt'], $step['ratio'])->fetchColumn();
+    $args = $assetSource !== null
+        ? [$assetSource, $uid, $boardId, $step['id'], $step['prompt'], $step['ratio']]
+        : [$uid, $boardId, $step['id'], $step['prompt'], $step['ratio']];
+    $found = query($sql, ...$args)->fetchColumn();
     return $found ? (int)$found : null;
 }
 
 function api(array $p): mixed {
     $op = (string)($p['op'] ?? '');
     if ($op === 'state' && empty($_SESSION['uid'])) return null;
-    if ($op === 'logout') return session_destroy();
+    if ($op === 'logout') {
+        $_SESSION = [];
+        if (ini_get('session.use_cookies')) {
+            $params = session_get_cookie_params();
+            setcookie(session_name(), '', [
+                'expires' => time() - 3600,
+                'path' => $params['path'],
+                'domain' => $params['domain'],
+                'secure' => (bool)$params['secure'],
+                'httponly' => (bool)$params['httponly'],
+                'samesite' => $params['samesite'] ?: 'Lax',
+            ]);
+        }
+        return session_destroy();
+    }
 
     if ($op==='send_code') return sendSignupCode(emailAddress((string)($p['name']??'')));
     if (in_array($op, ['login', 'register', 'admin_login'], true)) {
@@ -91,10 +114,30 @@ function api(array $p): mixed {
         if ($op==='register'||str_contains($name,'@')) $name=emailAddress($name);
         else check((bool)preg_match('/^[\pL\d_-]{2,32}$/uD',$name),'请输入邮箱或原用户名');
         check(strlen($pw)>=8 && strlen($pw)<=72 && !str_contains($pw,chr(0)),'密码需 8–72 字节');
-        if ($op==='register') registerEmail($name,$pw,$p);
+        if ($op==='register') {
+            registerEmail($name,$pw,$p);
+        } else {
+            $ipKey = 'login_ip:' . clientIp();
+            $userKey = 'login_user:' . strtolower($name);
+            checkRateAvailable($ipKey, 25, '登录尝试过于频繁，请 15 分钟后再试');
+            checkRateAvailable($userKey, 8, '该账号密码错误次数过多，请 15 分钟后再试');
+        }
         $u = query('SELECT * FROM users WHERE name=?', $name)->fetch();
-        check($u && password_verify($pw, $u['hash']), '用户名或密码错误');
-        if ($op === 'admin_login') check(!empty($u['admin']), '该账号没有管理员权限');
+        if (!$u || !password_verify($pw, $u['hash'])) {
+            if ($op !== 'register') {
+                recordRateFailure($ipKey, 900);
+                recordRateFailure($userKey, 900);
+            }
+            check(false, '用户名或密码错误');
+        }
+        if ($op === 'admin_login' && empty($u['admin'])) {
+            recordRateFailure($ipKey, 900);
+            recordRateFailure($userKey, 900);
+            check(false, '该账号没有管理员权限');
+        }
+        if ($op !== 'register') {
+            clearRateKey($userKey);
+        }
         session_regenerate_id(true);
         $_SESSION['uid'] = (int)$u['id'];
         return true;
@@ -136,34 +179,79 @@ function api(array $p): mixed {
 
     if ($op === 'state') {
         $jobSql = $u['admin']
-            ? 'SELECT j.id,j.node,j.state,j.cost,j.kind,j.prompt,j.ratio,j.duration,j.source_id,j.attempts,j.error,j.account_id,CASE WHEN j.kind=\'text\' THEN j.media END AS output,a.name AS account_name
+            ? 'SELECT j.id,j.node,j.state,j.cost,j.kind,j.prompt,j.ratio,j.duration,j.source_id,j.attempts,j.error,j.account_id,j.local_media,CASE WHEN j.kind=\'text\' THEN j.media END AS output,a.name AS account_name
                FROM jobs j LEFT JOIN muse_accounts a ON a.id=j.account_id WHERE j.owner=? AND j.board=? AND j.board>0 ORDER BY j.id DESC LIMIT 100'
-            : 'SELECT id,node,state,cost,kind,prompt,ratio,duration,source_id,attempts,error,CASE WHEN kind=\'text\' THEN media END AS output FROM jobs WHERE owner=? AND board=? AND board>0 ORDER BY id DESC LIMIT 100';
+            : 'SELECT id,node,state,cost,kind,prompt,ratio,duration,source_id,attempts,error,local_media,CASE WHEN kind=\'text\' THEN media END AS output FROM jobs WHERE owner=? AND board=? AND board>0 ORDER BY id DESC LIMIT 100';
         $compact = !empty($p['compact']);
-        $poolStats = $u['admin'] ? query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS active FROM muse_accounts")->fetch() : null;
+        $poolStats = $u['admin'] ? query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS active FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api')")->fetch() : null;
         return [
             'user' => $u,
             'prices' => PRICE,
+            'worker_alive' => workerStatus()['alive'],
             'models' => $compact ? [] : onlineModels((bool)$u['admin']),
             'pool_stats' => $poolStats,
             'boards' => $compact ? [] : query('SELECT id,title,shared,owner=? AS mine FROM boards WHERE owner=? OR shared=1 ORDER BY id DESC', $uid, $uid)->fetchAll(),
             'jobs' => query($jobSql, $uid, $id)->fetchAll(),
-            'review' => !$compact && $u['admin'] ? query("SELECT id,cost,kind,error,account_id FROM jobs WHERE state='review' ORDER BY id DESC LIMIT 50")->fetchAll() : [],
+            'review' => !$compact && $u['admin'] ? query("SELECT id,cost,kind,error,account_id,remote,attempts FROM jobs WHERE state='review' ORDER BY id DESC LIMIT 50")->fetchAll() : [],
         ];
     }
 
+    if ($op === 'job_cancel') {
+        beginWriteTransaction();
+        $j = query("SELECT id,owner,state FROM jobs WHERE id=? AND board>0" . forUpdateSql(), $id)->fetch();
+        check((bool)$j && ((int)$j['owner'] === $uid || (bool)$u['admin']), '任务不存在或无权限');
+        check($j['state'] === 'queued', '仅排队中的任务支持直接取消');
+        refund($id, 'queued', (int)$j['owner'] === $uid ? '已取消排队，积分已退还' : '管理员取消排队，积分已退还');
+        // Also cancel any downstream queued job waiting on this job
+        $children = query("SELECT id FROM jobs WHERE source_id=? AND state='queued'" . forUpdateSql(), $id)->fetchAll();
+        foreach ($children as $ch) {
+            refund((int)$ch['id'], 'queued', '上游任务已取消，积分已退还');
+        }
+        return db()->commit();
+    }
+
     // Admin pool & job operations
-    if (str_starts_with($op, 'pool_') || $op === 'refund' || $op === 'job_retry') {
+    if (str_starts_with($op, 'pool_') || $op === 'refund' || $op === 'job_retry' || $op === 'job_force_review') {
         check((bool)$u['admin'], '仅管理员可操作');
+        if ($op === 'job_force_review') {
+            beginWriteTransaction();
+            $j = query("SELECT id,account_id,state FROM jobs WHERE id=? AND board>0 AND state IN ('running','poll')" . forUpdateSql(), $id)->fetch();
+            check((bool)$j, '仅进行中的任务支持转为待核对');
+            $ok = query(
+                "UPDATE jobs SET state='review', error='管理员手动中断，请核对上游后重试或退分', updated=" . nowSql() . " WHERE id=? AND state IN ('running','poll')",
+                $id
+            )->rowCount() === 1;
+            check($ok, '任务状态已变化，请刷新');
+            if (!empty($j['account_id'])) {
+                $accId = (int)$j['account_id'];
+                query(
+                    "UPDATE muse_accounts SET active_jobs=(SELECT COUNT(*) FROM jobs WHERE account_id=? AND state IN ('running','poll')) WHERE id=?",
+                    $accId, $accId
+                );
+            }
+            return db()->commit();
+        }
         if ($op === 'refund') {
-            db()->beginTransaction();
+            beginWriteTransaction();
             refund($id, 'review', '管理员人工核对退款');
             return db()->commit();
         }
         if ($op === 'job_retry') {
-            $ok = query("UPDATE jobs SET state='queued', remote=NULL, error=NULL, attempts=0, updated=" . nowSql() . " WHERE id=? AND state='review'", $id)->rowCount() === 1;
+            beginWriteTransaction();
+            $job = query("SELECT id,account_id FROM jobs WHERE id=? AND state='review'" . forUpdateSql(), $id)->fetch();
+            check((bool)$job, '仅待核对任务支持重新入队');
+            $keepAccount = false;
+            if (!empty($job['account_id'])) {
+                $acc = poolGet((int)$job['account_id']);
+                $keepAccount = $acc && str_starts_with((string)$acc['mode'], 'model_');
+            }
+            $ok = query(
+                "UPDATE jobs SET state='queued', account_id=?, remote=NULL, poll_started_at=NULL, error=NULL, attempts=0, updated=" . nowSql() . " WHERE id=? AND state='review'",
+                $keepAccount ? (int)$job['account_id'] : null,
+                $id
+            )->rowCount() === 1;
             check($ok, '仅待核对任务支持重新入队');
-            return true;
+            return db()->commit();
         }
         if ($op === 'pool_list') return poolList(true);
         if ($op === 'pool_save') return ['id' => poolSave($p)];
@@ -190,10 +278,11 @@ function api(array $p): mixed {
         if ($op === 'pool_check') {
             $acc = poolGet($id);
             check((bool)$acc, '号池账号不存在');
+            check(!str_starts_with((string)$acc['mode'], 'model_'), '在线模型不参与号池测活，请通过实际生成验证');
             return museCheckAccount($acc);
         }
         if ($op === 'pool_check_all') {
-            $rows = query("SELECT * FROM muse_accounts WHERE status<>'disabled' ORDER BY id ASC")->fetchAll();
+            $rows = query("SELECT * FROM muse_accounts WHERE status<>'disabled' AND mode IN ('muse_cookie','muse_api') ORDER BY id ASC")->fetchAll();
             $okCount = 0;
             $failCount = 0;
             foreach ($rows as $acc) {
@@ -208,6 +297,18 @@ function api(array $p): mixed {
 
     if ($op === 'load') {
         return query('SELECT * FROM boards WHERE id=? AND (owner=? OR shared=1)', $id, $uid)->fetch();
+    }
+
+    if ($op === 'delete_board') {
+        beginWriteTransaction();
+        $b = query('SELECT id FROM boards WHERE id=? AND owner=? AND shared=0' . forUpdateSql(), $id, $uid)->fetch();
+        check((bool)$b, '工作流不存在或无权删除');
+        check(
+            !query("SELECT id FROM jobs WHERE owner=? AND board=? AND state IN ('queued','running','poll') LIMIT 1", $uid, $id)->fetchColumn(),
+            '该工作流仍有进行中的任务，请等待完成后再删除'
+        );
+        check(query('DELETE FROM boards WHERE id=? AND owner=? AND shared=0', $id, $uid)->rowCount() === 1, '删除失败');
+        return db()->commit();
     }
 
     if ($op === 'save') {
@@ -250,10 +351,8 @@ function api(array $p): mixed {
     }
 
     check($op === 'run' && preg_match('/^[a-f0-9-]{36}$/D', (string)($p['token'] ?? '')) === 1);
-    $hasPool = (bool)query("SELECT id FROM muse_accounts WHERE status IN ('active','cooldown') LIMIT 1")->fetchColumn();
-    check($hasPool, '号池暂无可用账号，请管理员先在「号池管理」中添加 Muse 账号');
 
-    db()->beginTransaction();
+    beginWriteTransaction();
     $b = query('SELECT graph FROM boards WHERE owner=? AND id=? AND version=? AND shared=0' . forUpdateSql(), $uid, $id, (int)$p['version'])->fetch();
     check((bool)$b, '工作流已更新，请重新保存后运行');
     $steps = plan(graph(json_decode($b['graph'], true, 32, JSON_THROW_ON_ERROR)), (string)$p['node']);
@@ -310,7 +409,9 @@ try {
         echo json_encode(uploadAsset($uid,(string)$_GET['upload'],$_FILES['asset'] ?? []));
         exit;
     }
-    echo json_encode(api(json_decode((string)file_get_contents('php://input'), true, 32, JSON_THROW_ON_ERROR)), JSON_THROW_ON_ERROR);
+    $payload = json_decode((string)file_get_contents('php://input'), true, 32, JSON_THROW_ON_ERROR);
+    check(is_array($payload), '请求格式无效');
+    echo json_encode(api($payload), JSON_THROW_ON_ERROR);
 } catch (Throwable $e) {
     if (db()->inTransaction()) db()->rollBack();
     if ($e instanceof PDOException) {

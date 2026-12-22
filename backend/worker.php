@@ -7,12 +7,13 @@ require __DIR__ . '/muse_client.php';
 
 check(PHP_SAPI === 'cli', 'worker 仅支持 CLI 运行');
 check(extension_loaded('curl'), '请启用 PHP curl 扩展');
+check(function_exists('proc_open'), 'PHP CLI 已禁用 proc_open，请在 php.ini 的 disable_functions 中移除 proc_open');
 
 if (isSqlite()) {
     ensureSqliteSchema();
 }
 
-function childPhpCommand(int $jobId): array {
+function childPhpCommand(array $args): array {
     $cmd = [PHP_BINARY];
     if (php_ini_loaded_file() === false) {
         $extDir = ini_get('extension_dir');
@@ -28,9 +29,32 @@ function childPhpCommand(int $jobId): array {
         }
     }
     $cmd[] = __FILE__;
-    $cmd[] = '--job';
-    $cmd[] = (string)$jobId;
+    foreach ($args as $arg) {
+        $cmd[] = (string)$arg;
+    }
     return $cmd;
+}
+
+function spawnWorkerChild(array $args): ?array {
+    $nullDev = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+    $errFile = sys_get_temp_dir() . '/muse_worker_' . bin2hex(random_bytes(6)) . '.err';
+    $spec = [
+        0 => ['file', $nullDev, 'r'],
+        1 => ['file', $nullDev, 'w'],
+        2 => ['file', $errFile, 'w'],
+    ];
+    $proc = proc_open(childPhpCommand($args), $spec, $pipes, __DIR__);
+    if (!is_resource($proc)) {
+        @unlink($errFile);
+        return null;
+    }
+    return ['proc' => $proc, 'errFile' => $errFile, 'started' => time()];
+}
+
+function collectChildError(array $info): string {
+    $err = is_file($info['errFile']) ? trim((string)@file_get_contents($info['errFile'])) : '';
+    @unlink($info['errFile']);
+    return $err;
 }
 
 function syncPoolActiveJobs(): void {
@@ -74,7 +98,7 @@ function executeJob(int $jobId): void {
                 return;
             }
             if ($res['status'] === 'failed') {
-                db()->beginTransaction();
+                beginWriteTransaction();
                 refund($jobId, 'running', (string)($res['error'] ?? '上游视频生成失败'));
                 db()->commit();
                 poolRelease($accId, true);
@@ -103,7 +127,12 @@ function executeJob(int $jobId): void {
     $bound = !empty($j['account_id']) ? poolGet((int)$j['account_id']) : null;
     $modelId = str_starts_with($bound['mode'] ?? '', 'model_') ? (int)$bound['id'] : 0;
     if ($modelId) {
-        check(($bound['mode'] ?? '') === 'model_'.$j['kind'] && in_array($bound['status'], ['active','cooldown'], true), '所选模型已停用，请核对并退款');
+        if (($bound['mode'] ?? '') !== 'model_' . $j['kind'] || !in_array($bound['status'], ['active', 'cooldown'], true)) {
+            beginWriteTransaction();
+            refund($jobId, 'running', '所选模型已停用或不可用，已自动退分');
+            db()->commit();
+            return;
+        }
     }
     $sourcePath = resolveSourceImagePath($j);
     $tried = [];
@@ -144,7 +173,7 @@ function executeJob(int $jobId): void {
             error_log("job #$jobId attempt $attempt failed ($e->kind): $lastError");
             poolRelease($accId, false, $e->getMessage(), $e->kind);
             if ($e->kind === 'fatal') {
-                db()->beginTransaction();
+                beginWriteTransaction();
                 refund($jobId, 'running', $lastError);
                 db()->commit();
                 return;
@@ -154,9 +183,76 @@ function executeJob(int $jobId): void {
     }
 
     // All attempts failed -> auto-refund with clear error
-    db()->beginTransaction();
+    beginWriteTransaction();
     refund($jobId, 'running', $modelId ? $lastError : '已切换 ' . count($tried) . ' 个账号仍失败：' . $lastError);
     db()->commit();
+}
+
+function ensurePollColumn(): void {
+    if (isSqlite()) return;
+    try {
+        query('SELECT poll_started_at FROM jobs WHERE 1=0');
+    } catch (PDOException $e) {
+        if ($e->getCode() !== '42S22') throw $e;
+        db()->exec('ALTER TABLE jobs ADD COLUMN poll_started_at DATETIME NULL, ADD INDEX idx_jobs_poll(state, poll_started_at)');
+    }
+}
+
+// Diagnostic mode: php backend/worker.php --check
+if (($argv[1] ?? '') === '--check') {
+    $driver = db()->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $ws = workerStatus();
+    $queued = (int)query("SELECT COUNT(*) FROM jobs WHERE board>0 AND state='queued'")->fetchColumn();
+    $running = (int)query("SELECT COUNT(*) FROM jobs WHERE board>0 AND state IN ('running','poll')")->fetchColumn();
+    $accs = query("SELECT id,name,mode,status,active_jobs,max_concurrency FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api') ORDER BY id ASC")->fetchAll();
+    $x25519Mode = function_exists('sodium_crypto_scalarmult') ? 'ext-sodium' : 'pure-php';
+    $proxyCfg = trim((string)(getenv('MUSE_PROXY') ?: appConfig('muse_proxy', '')));
+    echo "PHP: " . PHP_VERSION . " (" . PHP_SAPI . ")\n";
+    echo "proc_open: " . (function_exists('proc_open') ? 'OK' : 'DISABLED') . "\n";
+    echo "OpenSSL: " . (extension_loaded('openssl') ? 'OK' : 'MISSING') . " | X25519: $x25519Mode\n";
+    echo "Hatch protocol: Pure PHP Noise WebSocket (无需 Chrome 或 Node.js)\n";
+    echo "Global proxy: " . ($proxyCfg !== '' ? $proxyCfg : '(none)') . "\n";
+    echo "DB driver: $driver\n";
+    echo "Worker heartbeat: " . ($ws['alive'] ? "ALIVE (pid={$ws['pid']}, age={$ws['age']}s)" : 'OFFLINE (未运行 php backend/worker.php)') . "\n";
+    echo "Jobs: queued=$queued, active=$running\n";
+    echo "Pool accounts (" . count($accs) . "): " . json_encode($accs, JSON_UNESCAPED_UNICODE) . "\n";
+    exit(0);
+}
+
+// Live probe mode: php backend/worker.php --probe
+if (($argv[1] ?? '') === '--probe') {
+    $acc = query("SELECT * FROM muse_accounts WHERE mode='muse_cookie' AND status<>'disabled' ORDER BY id ASC LIMIT 1")->fetch();
+    check((bool)$acc, '未找到可用的 muse_cookie 账号');
+    $info = hatchRequestJson($acc, 'GET', '/api/session?vm_state=live');
+    echo "Session keys: " . implode(', ', array_keys($info)) . "\n";
+    echo "status=" . (string)($info['status'] ?? '') . " vm_state=" . (string)($info['vm_state'] ?? '')
+        . " vm_type=" . (string)($info['vm_type'] ?? '')
+        . " vm_name_eq_id=" . (((string)($info['vm_name'] ?? '') === (string)($info['vm_id'] ?? '')) ? 'yes' : 'no')
+        . " has_vm_id=" . (!empty($info['vm_id']) ? 'yes' : 'no')
+        . " has_endpoint=" . (!empty($info['endpoint_url']) ? 'yes' : 'no') . "\n";
+    $boot = hatchBootstrap($acc);
+    echo "Bootstrap OK: vm_id={$boot['vm_id']}\n";
+    $conn = new HatchConn($boot['ws_url'], museResolveProxy($acc, $boot['ws_url']));
+    try {
+        $conn->register();
+        echo "Noise XX WebSocket + register OK!\n";
+    } finally {
+        $conn->close();
+    }
+    exit(0);
+}
+
+// Sub-process mode: run periodic keep-alive without blocking coordinator
+if (($argv[1] ?? '') === '--keepalive') {
+    $staleAccs = query("SELECT * FROM muse_accounts WHERE mode='muse_cookie' AND status='active' AND (last_check_at IS NULL OR last_check_at < " . agoSql(1800) . ') LIMIT 5')->fetchAll();
+    foreach ($staleAccs as $acc) {
+        try {
+            museCheckAccount($acc);
+        } catch (Throwable $e) {
+            error_log('keepalive account #' . $acc['id'] . ' ' . $e->getMessage());
+        }
+    }
+    exit(0);
 }
 
 // Sub-process mode: execute a single job and exit
@@ -188,16 +284,24 @@ query("UPDATE jobs SET state='review', error='Worker 重启中断，请管理员
 syncPoolActiveJobs();
 
 // Legacy polls have no reliable submission time. Give them a full window.
+ensurePollColumn();
 query("UPDATE jobs SET poll_started_at=" . nowSql() . ", updated=updated WHERE state='poll' AND poll_started_at IS NULL");
 $maxWorkers = max(1, (int)(getenv('MUSE_MAX_WORKERS') ?: appConfig('muse_max_workers', 6)));
-$children = []; // jobId => ['proc' => resource, 'pipes' => array, 'started' => int]
-$lastKeepAlive = 0;
+$children = []; // jobId => ['proc' => resource, 'errFile' => string, 'started' => int]
+$keepAliveChild = null;
+$lastKeepAlive = time();
+$lastHeartbeat = 0;
 $childTimeout = max(60, (int)(getenv('MUSE_CHILD_TIMEOUT') ?: 900));
 $idleDelay = 500000;
 
+touchWorkerHeartbeat($maxWorkers, 0);
 fwrite(STDOUT, '[' . date('Y-m-d H:i:s') . "] Muse pool worker started (max concurrency: $maxWorkers)\n");
 
 while (true) {
+    if (time() - $lastHeartbeat >= 5) {
+        $lastHeartbeat = time();
+        touchWorkerHeartbeat($maxWorkers, count($children));
+    }
     // 1. Reap finished child processes
     foreach ($children as $jid => $info) {
         $st = proc_get_status($info['proc']);
@@ -206,11 +310,9 @@ while (true) {
             continue; // Wait for confirmed exit before releasing capacity.
         }
         if (!$st['running']) {
-            $err = stream_get_contents($info['pipes'][2]);
-            fclose($info['pipes'][1]);
-            fclose($info['pipes'][2]);
             proc_close($info['proc']);
-            if ($err) error_log(trim($err));
+            $err = collectChildError($info);
+            if ($err !== '') error_log($err);
             unset($children[$jid]);
             $reason = time() - $info['started'] >= $childTimeout ? '执行超时' : '子进程异常退出';
             $changed = query("UPDATE jobs SET state='review', error=?, updated=" . nowSql() . " WHERE id=? AND state='running'",
@@ -219,11 +321,24 @@ while (true) {
         }
     }
 
-    // 2. Auto-refund queued jobs whose upstream image failed or entered review
-    $orphans = query("SELECT j.id FROM jobs j JOIN jobs s ON j.source_id=s.id WHERE j.state='queued' AND s.state IN ('failed','review') LIMIT 10")->fetchAll();
+    if ($keepAliveChild !== null) {
+        $kst = proc_get_status($keepAliveChild['proc']);
+        if ($kst['running'] && time() - $keepAliveChild['started'] >= 180) {
+            proc_terminate($keepAliveChild['proc'], 9);
+        } elseif (!$kst['running']) {
+            proc_close($keepAliveChild['proc']);
+            $kerr = collectChildError($keepAliveChild);
+            if ($kerr !== '') error_log($kerr);
+            $keepAliveChild = null;
+        }
+    }
+
+    // 2. Auto-refund queued jobs whose upstream image permanently failed
+    // Keep queued jobs waiting if upstream is in 'review' so admin retries still flow through.
+    $orphans = query("SELECT j.id FROM jobs j JOIN jobs s ON j.source_id=s.id WHERE j.state='queued' AND s.state='failed' LIMIT 10")->fetchAll();
     foreach ($orphans as $o) {
         try {
-            db()->beginTransaction();
+            beginWriteTransaction();
             refund((int)$o['id'], 'queued', '上游图片任务未成功，已自动取消并退分');
             db()->commit();
         } catch (Throwable $e) {
@@ -235,7 +350,7 @@ while (true) {
     $timedOut = query("SELECT id, account_id FROM jobs WHERE state='poll' AND poll_started_at < " . agoSql(VIDEO_POLL_TIMEOUT) . ' LIMIT 10')->fetchAll();
     foreach ($timedOut as $to) {
         try {
-            db()->beginTransaction();
+            beginWriteTransaction();
             refund((int)$to['id'], 'poll', '视频生成超过 ' . (int)(VIDEO_POLL_TIMEOUT / 60) . ' 分钟未完成，已超时退分');
             db()->commit();
             if (!empty($to['account_id'])) {
@@ -246,17 +361,10 @@ while (true) {
         }
     }
 
-    // 4. Periodic keep-alive for active muse_cookie accounts every 30 minutes
-    if (time() - $lastKeepAlive >= 1800) {
+    // 4. Periodic async keep-alive for active muse_cookie accounts every 30 minutes
+    if ($keepAliveChild === null && time() - $lastKeepAlive >= 1800) {
         $lastKeepAlive = time();
-        $staleAccs = query("SELECT * FROM muse_accounts WHERE mode='muse_cookie' AND status='active' AND (last_check_at IS NULL OR last_check_at < " . agoSql(1800) . ') LIMIT 5')->fetchAll();
-        foreach ($staleAccs as $acc) {
-            try {
-                museCheckAccount($acc);
-            } catch (Throwable $e) {
-                error_log('keepalive account #' . $acc['id'] . ' ' . $e->getMessage());
-            }
-        }
+        $keepAliveChild = spawnWorkerChild(['--keepalive']);
     }
 
     // 5. Dispatch ready jobs concurrently up to $maxWorkers
@@ -269,7 +377,7 @@ while (true) {
         $conds = ["(j.state='poll' AND j.updated < " . agoSql(5) . ')'];
         if ($hasFreeAccount || !$children) {
             $conds[] = "(j.state='queued' AND (s.id IS NULL OR s.state='done') AND (
-                (j.account_id IS NULL AND EXISTS (SELECT 1 FROM muse_accounts a WHERE a.mode IN ('muse_cookie','muse_api') AND (j.kind<>'text' OR a.mode='muse_api') AND a.status='active' AND a.active_jobs<a.max_concurrency))
+                (j.account_id IS NULL AND EXISTS (SELECT 1 FROM muse_accounts a WHERE a.mode IN ('muse_cookie','muse_api') AND a.status='active' AND a.active_jobs<a.max_concurrency))
                 OR (j.account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM muse_accounts a WHERE a.id=j.account_id AND (a.status='cooldown' OR (a.status='active' AND a.active_jobs>=a.max_concurrency))))
             ))";
         }
@@ -283,15 +391,12 @@ while (true) {
             $claimed = query("UPDATE jobs SET state='running', updated=" . nowSql() . ' WHERE id=? AND state=?', $jid, $row['state'])->rowCount();
             if ($claimed !== 1) continue;
 
-            $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-            $proc = proc_open(childPhpCommand($jid), $spec, $pipes, __DIR__);
-            if (is_resource($proc)) {
-                fclose($pipes[0]);
-                stream_set_blocking($pipes[1], false);
-                stream_set_blocking($pipes[2], false);
-                $children[$jid] = ['proc' => $proc, 'pipes' => $pipes, 'started' => time()];
+            $child = spawnWorkerChild(['--job', $jid]);
+            if ($child !== null) {
+                $children[$jid] = $child;
             } else {
-                query("UPDATE jobs SET state=?, updated=" . nowSql() . ' WHERE id=?', $row['state'], $jid);
+                error_log("failed to spawn child worker for job #$jid");
+                query("UPDATE jobs SET state=?, error='Worker 启动子进程失败，请检查 proc_open 配置', updated=" . nowSql() . ' WHERE id=?', $row['state'], $jid);
             }
         }
     }

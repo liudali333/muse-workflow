@@ -93,17 +93,44 @@ function sendMuseMail(array $cfg,string $to,string $subject,string $body,bool $d
         throw new DomainException($diagnose?smtpFailureHint($e->getMessage().' '.$mail->ErrorInfo):'验证码发送失败，请稍后重试或联系管理员');
     }
 }
-function reserveMailSlot(string $key,int $limit,int $ttl): void {
+function reserveRateSlot(string $key,int $limit,int $ttl,string $error='操作过于频繁，请稍后再试'): void {
+    mailTables();
+    $now=time();
     $ticket=hash('sha256',$key);
+    query('DELETE FROM muse_codes WHERE ticket=? AND expires<=?',$ticket,$now);
     $verb=isSqlite()?'INSERT OR IGNORE':'INSERT IGNORE';
-    query("$verb INTO muse_codes(ticket,digest,expires,attempts) VALUES(?,'',?,0)",$ticket,time()+$ttl);
-    check(query('UPDATE muse_codes SET attempts=attempts+1 WHERE ticket=? AND attempts<?',$ticket,$limit)->rowCount()===1,'发送次数过多，请稍后再试');
+    query("$verb INTO muse_codes(ticket,digest,expires,attempts) VALUES(?,'',?,0)",$ticket,$now+$ttl);
+    check(query('UPDATE muse_codes SET attempts=attempts+1 WHERE ticket=? AND attempts<?',$ticket,$limit)->rowCount()===1,$error);
+}
+function checkRateAvailable(string $key,int $limit,string $error='尝试次数过多，请稍后再试'): void {
+    mailTables();
+    $ticket=hash('sha256',$key);
+    $row=query('SELECT attempts,expires FROM muse_codes WHERE ticket=?',$ticket)->fetch();
+    if($row && (int)$row['expires']>time()){
+        check((int)$row['attempts']<$limit,$error);
+    }
+}
+function recordRateFailure(string $key,int $ttl): void {
+    mailTables();
+    $now=time();
+    $ticket=hash('sha256',$key);
+    query('DELETE FROM muse_codes WHERE ticket=? AND expires<=?',$ticket,$now);
+    $verb=isSqlite()?'INSERT OR IGNORE':'INSERT IGNORE';
+    query("$verb INTO muse_codes(ticket,digest,expires,attempts) VALUES(?,'',?,0)",$ticket,$now+$ttl);
+    query('UPDATE muse_codes SET attempts=attempts+1 WHERE ticket=?',$ticket);
+}
+function clearRateKey(string $key): void {
+    mailTables();
+    query('DELETE FROM muse_codes WHERE ticket=?',hash('sha256',$key));
+}
+function reserveMailSlot(string $key,int $limit,int $ttl): void {
+    reserveRateSlot($key,$limit,$ttl,'发送次数过多，请稍后再试');
 }
 function sendSignupCode(string $email): bool {
     $cfg=mailSettings();
     check(!!$cfg,'尚未配置发件邮箱，请联系管理员');
     query('DELETE FROM muse_codes WHERE expires<=?',time());
-    reserveMailSlot('ip:'.($_SERVER['REMOTE_ADDR']??''),30,3600);
+    reserveMailSlot('ip:'.clientIp(),30,3600);
     reserveMailSlot('wait:'.$email,1,60);
     reserveMailSlot('mail:'.$email,6,3600);
     check(!query('SELECT id FROM users WHERE name=?',$email)->fetch(),'邮箱已注册，请直接登录');

@@ -27,7 +27,7 @@ function adjustCredits(int $admin, array $p): array {
     check($reason!=='' && preg_match('/^.{1,255}$/usD',$reason)===1, '请填写 1 至 255 字的操作说明');
     check(preg_match('/^[a-f0-9]{32}$/D',$token)===1, '请求编号无效');
     ensureCreditLog();
-    db()->beginTransaction();
+    beginWriteTransaction();
     try {
         $user=query('SELECT id,balance FROM users WHERE id=?'.forUpdateSql(),$uid)->fetch();
         check((bool)$user,'用户不存在');
@@ -77,7 +77,7 @@ function adminPage(array $p): array {
             $sort='l.created_at DESC,l.token DESC';
             break;
         case 'jobs':
-            $cols='j.id,u.id AS uid,u.name,j.kind,j.cost,j.state,j.error,j.created_at,m.name AS account';
+            $cols='j.id,u.id AS uid,u.name,j.kind,j.cost,j.state,j.error,j.prompt,j.remote,j.attempts,j.created_at,m.name AS account';
             $from='jobs j JOIN users u ON u.id=j.owner LEFT JOIN muse_accounts m ON m.id=j.account_id';
             $sort='j.id DESC';$where[]='j.board>0';
             if ($filter==='active') $where[]="j.state IN ('queued','running','poll')";
@@ -95,6 +95,7 @@ function adminPage(array $p): array {
         $args[]=ctype_digit($q)?(int)$q:-1;
         if ($kind==='orders') {$search[]='o.id=?';$search[]='o.trade=?';$args[]=$q;$args[]=$q;}
         if ($kind==='jobs' && ctype_digit($q)) {$search[]='j.id=?';$args[]=(int)$q;}
+        if ($kind==='jobs') {$search[]='j.remote=?';$args[]=$q;}
         $where[]='('.implode(' OR ',$search).')';
     }
     $source=' FROM '.$from.' WHERE '.implode(' AND ',$where);
@@ -110,6 +111,7 @@ function adminDashboard(): array {
         'paid'=>query('SELECT COUNT(*) AS total, COALESCE(SUM(amount),0) AS amount FROM orders WHERE paid IS NOT NULL')->fetch(),
         'pool'=>query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS available FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api')")->fetch(),
         'jobs'=>query("SELECT COUNT(CASE WHEN state='review' THEN 1 END) AS review,COUNT(CASE WHEN state IN ('queued','running','poll') THEN 1 END) AS active FROM jobs WHERE board>0")->fetch(),
+        'worker'=>workerStatus(),
         'recent'=>query('SELECT o.id,u.name,o.amount,o.points,o.paid FROM orders o JOIN users u ON u.id=o.owner WHERE o.paid IS NOT NULL ORDER BY o.paid DESC LIMIT 6')->fetchAll()
     ];
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 const PRICE = ['text' => 1, 'image' => 1, 'video' => 10];
 const MAX_JOB_ATTEMPTS = 3;
 const VIDEO_POLL_TIMEOUT = 900;
+const SQLITE_SCHEMA_VERSION = 2;
 
 function appConfig(?string $key = null, mixed $default = null): mixed {
     static $cfg;
@@ -73,6 +74,92 @@ function forUpdateSql(): string {
     return isSqlite() ? '' : ' FOR UPDATE';
 }
 
+function beginWriteTransaction(): void {
+    if (isSqlite()) {
+        db()->exec('BEGIN IMMEDIATE');
+    } else {
+        db()->beginTransaction();
+    }
+}
+
+function isHttpsRequest(): bool {
+    if (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off') return true;
+    if ((int)($_SERVER['SERVER_PORT'] ?? 0) === 443) return true;
+    if (getenv('MUSE_TRUST_PROXY') === '1' || appConfig('trust_proxy')) {
+        $proto = strtolower(trim(explode(',', (string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0]));
+        if ($proto === 'https') return true;
+    }
+    return false;
+}
+
+function clientIp(): string {
+    $remote = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+    if (getenv('MUSE_TRUST_PROXY') === '1' || appConfig('trust_proxy')) {
+        foreach (['HTTP_X_FORWARDED_FOR', 'HTTP_X_REAL_IP'] as $header) {
+            $raw = trim((string)($_SERVER[$header] ?? ''));
+            if ($raw === '') continue;
+            $first = trim(explode(',', $raw)[0]);
+            if (filter_var($first, FILTER_VALIDATE_IP) !== false) return $first;
+        }
+    }
+    return $remote !== '' ? $remote : 'unknown';
+}
+
+function isPublicIp(string $ip): bool {
+    if (filter_var($ip, FILTER_VALIDATE_IP) === false) return false;
+    // Handle IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1
+    if (str_contains($ip, ':')) {
+        $packed = @inet_pton($ip);
+        if ($packed !== false && strlen($packed) === 16 && substr($packed, 0, 12) === "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff") {
+            $ip = inet_ntop(substr($packed, 12, 4));
+            if ($ip === false) return false;
+        }
+    }
+    return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+}
+
+function urlOrigin(string $url): array {
+    $scheme = strtolower((string)(parse_url($url, PHP_URL_SCHEME) ?? ''));
+    $host = strtolower((string)(parse_url($url, PHP_URL_HOST) ?? ''));
+    $port = parse_url($url, PHP_URL_PORT);
+    if ($port === null) {
+        $port = $scheme === 'https' ? 443 : ($scheme === 'http' ? 80 : null);
+    }
+    return [$scheme, $host, $port];
+}
+
+function assertPublicHost(string $host): void {
+    $clean = trim($host, '[]');
+    check($clean !== '', '媒体地址无效');
+    if (filter_var($clean, FILTER_VALIDATE_IP) !== false) {
+        check(isPublicIp($clean), '拒绝访问内网或保留地址');
+        return;
+    }
+    $lower = strtolower($clean);
+    check(
+        $lower !== 'localhost' && !str_ends_with($lower, '.localhost') && !str_ends_with($lower, '.local') && !str_ends_with($lower, '.internal'),
+        '拒绝访问内网或本地主机'
+    );
+    $ips = [];
+    if (function_exists('dns_get_record')) {
+        $records = @dns_get_record($clean, DNS_A | DNS_AAAA);
+        if (is_array($records)) {
+            foreach ($records as $rec) {
+                if (!empty($rec['ip'])) $ips[] = $rec['ip'];
+                if (!empty($rec['ipv6'])) $ips[] = $rec['ipv6'];
+            }
+        }
+    }
+    if (!$ips) {
+        $v4 = @gethostbynamel($clean);
+        if (is_array($v4)) $ips = $v4;
+    }
+    check(count($ips) > 0, '无法解析媒体域名');
+    foreach ($ips as $ip) {
+        check(isPublicIp($ip), '拒绝访问内网或保留地址');
+    }
+}
+
 function binaryEq(string $col): string {
     return isSqlite() ? "$col=?" : "BINARY $col=?";
 }
@@ -98,7 +185,7 @@ function mediaPath(string $url): string {
     return $path;
 }
 
-function validateRemoteMediaUrl(string $url): string {
+function validateRemoteMediaUrl(string $url, bool $allowPrivate = false): string {
     $url = trim($url);
     check($url !== '' && strlen($url) <= 2048, '媒体地址无效');
     if (str_starts_with($url, '/')) {
@@ -106,9 +193,20 @@ function validateRemoteMediaUrl(string $url): string {
     }
     $parts = parse_url($url);
     $scheme = strtolower($parts['scheme'] ?? '');
-    $host = strtolower($parts['host'] ?? '');
+    $host = strtolower(trim($parts['host'] ?? '', '[]'));
     check(in_array($scheme, ['http', 'https'], true) && $host !== '', '媒体地址无效');
+    check(!isset($parts['user']) && !isset($parts['pass']), '媒体地址无效');
     check(!str_contains($parts['path'] ?? '', '..'), '媒体地址无效');
+    if (!$allowPrivate) {
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            check(isPublicIp($host), '媒体地址不允许指向内网地址');
+        } else {
+            check(
+                $host !== 'localhost' && !str_ends_with($host, '.localhost') && !str_ends_with($host, '.local') && !str_ends_with($host, '.internal'),
+                '媒体地址不允许指向内网地址'
+            );
+        }
+    }
     return $url;
 }
 
@@ -118,6 +216,33 @@ function mediaDir(): string {
         check(@mkdir($dir,0775,true)||is_dir($dir),'无法创建 backend/storage/media，请检查目录写入权限');
     }
     return $dir;
+}
+
+function workerHeartbeatFile(): string {
+    return dirname(mediaDir()) . '/worker.heartbeat';
+}
+
+function touchWorkerHeartbeat(int $maxWorkers, int $running): void {
+    $file = workerHeartbeatFile();
+    $payload = json_encode(['pid' => getmypid(), 'ts' => time(), 'max_workers' => $maxWorkers, 'running' => $running]);
+    if (is_string($payload)) {
+        @file_put_contents($file, $payload, LOCK_EX);
+    }
+}
+
+function workerStatus(): array {
+    $file = workerHeartbeatFile();
+    if (!is_file($file)) return ['alive' => false, 'ts' => 0, 'age' => null, 'pid' => 0, 'running' => 0];
+    $data = json_decode((string)@file_get_contents($file), true);
+    $ts = is_array($data) ? (int)($data['ts'] ?? 0) : (int)@filemtime($file);
+    $age = $ts > 0 ? max(0, time() - $ts) : null;
+    return [
+        'alive' => $age !== null && $age <= 20,
+        'ts' => $ts,
+        'age' => $age,
+        'pid' => is_array($data) ? (int)($data['pid'] ?? 0) : 0,
+        'running' => is_array($data) ? (int)($data['running'] ?? 0) : 0,
+    ];
 }
 
 function localMediaFile(string $name): string {
@@ -176,7 +301,14 @@ function refund(int $id, string $state, ?string $error = null): void {
 
 function ensureSqliteSchema(): void {
     if (!isSqlite()) return;
-    db()->exec("
+    static $readyPdo = null;
+    $pdo = db();
+    if ($readyPdo === $pdo) return;
+    if ((int)$pdo->query('PRAGMA user_version')->fetchColumn() >= SQLITE_SCHEMA_VERSION) {
+        $readyPdo = $pdo;
+        return;
+    }
+    $pdo->exec("
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT UNIQUE NOT NULL,
@@ -234,6 +366,7 @@ function ensureSqliteSchema(): void {
             state TEXT NOT NULL DEFAULT 'queued',
             account_id INTEGER NULL,
             attempts INTEGER NOT NULL DEFAULT 0,
+            poll_started_at TEXT NULL,
             remote TEXT NULL,
             media TEXT NULL,
             local_media TEXT NULL,
@@ -243,6 +376,31 @@ function ensureSqliteSchema(): void {
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated TEXT DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(owner, token)
+        );
+        CREATE TABLE IF NOT EXISTS admin_credits (
+            token TEXT PRIMARY KEY,
+            operator_id INTEGER NOT NULL,
+            owner INTEGER NOT NULL,
+            delta INTEGER NOT NULL,
+            old_balance INTEGER NOT NULL,
+            new_balance INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS muse_mail (
+            id INTEGER PRIMARY KEY,
+            host TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            security TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            username TEXT NOT NULL,
+            secret TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS muse_codes (
+            ticket TEXT PRIMARY KEY,
+            digest TEXT NOT NULL,
+            expires INTEGER NOT NULL,
+            attempts INTEGER NOT NULL
         );
     ");
     // Migrate legacy local.sqlite jobs table if created by older local.php
@@ -262,12 +420,22 @@ function ensureSqliteSchema(): void {
     ];
     foreach ($add as $col => $def) {
         if (!in_array($col, $cols, true)) {
-            db()->exec("ALTER TABLE jobs ADD COLUMN $col $def");
+            $pdo->exec("ALTER TABLE jobs ADD COLUMN $col $def");
         }
     }
-    db()->exec('CREATE INDEX IF NOT EXISTS idx_jobs_poll ON jobs(state, poll_started_at)');
-    db()->exec('CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state, updated, id)');
-    db()->exec('CREATE INDEX IF NOT EXISTS idx_jobs_board_owner ON jobs(board, owner)');
-    db()->exec('CREATE INDEX IF NOT EXISTS idx_jobs_account ON jobs(account_id, state)');
-    db()->exec('CREATE INDEX IF NOT EXISTS idx_pool_pick ON muse_accounts(status, cooldown_until, active_jobs, last_used_at)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_jobs_poll ON jobs(state, poll_started_at)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state, updated, id)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_jobs_board_owner ON jobs(board, owner)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_jobs_owner_board_node ON jobs(owner, board, node, state)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_jobs_account ON jobs(account_id, state)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_pool_pick ON muse_accounts(status, cooldown_until, active_jobs, last_used_at)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_boards_owner ON boards(owner, id)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_boards_shared ON boards(shared, id)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_orders_owner ON orders(owner, paid)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_orders_paid ON orders(paid)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_admin_credits_owner ON admin_credits(owner, created_at)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_admin_credits_created ON admin_credits(created_at)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_muse_codes_expires ON muse_codes(expires)');
+    $pdo->exec('PRAGMA user_version = ' . SQLITE_SCHEMA_VERSION);
+    $readyPdo = $pdo;
 }

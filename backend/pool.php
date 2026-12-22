@@ -197,12 +197,16 @@ function poolList(bool $maskSecrets = true): array {
     // Auto-recover expired cooldowns for accurate UI view
     query("UPDATE muse_accounts SET status='active', cooldown_until=NULL WHERE status='cooldown' AND cooldown_until IS NOT NULL AND cooldown_until<=" . nowSql());
     $rows = query('SELECT * FROM muse_accounts ORDER BY id DESC')->fetchAll();
-    $stats = ['total' => count($rows), 'active' => 0, 'cooldown' => 0, 'invalid' => 0, 'disabled' => 0, 'active_jobs' => 0, 'capacity' => 0];
+    $stats = ['total' => 0, 'active' => 0, 'cooldown' => 0, 'invalid' => 0, 'disabled' => 0, 'active_jobs' => 0, 'capacity' => 0];
     foreach ($rows as &$r) {
-        $st = $r['status'];
-        if (isset($stats[$st])) $stats[$st]++;
-        $stats['active_jobs'] += (int)$r['active_jobs'];
-        if ($st === 'active') $stats['capacity'] += (int)$r['max_concurrency'];
+        $isPool = in_array($r['mode'], ['muse_cookie', 'muse_api'], true);
+        if ($isPool) {
+            $stats['total']++;
+            $st = $r['status'];
+            if (isset($stats[$st])) $stats[$st]++;
+            $stats['active_jobs'] += (int)$r['active_jobs'];
+            if ($st === 'active') $stats['capacity'] += (int)$r['max_concurrency'];
+        }
         $pairs = poolParseCookiePairs((string)$r['cookie']);
         $r['has_hatch_sess'] = isset($pairs['hatch_sess']);
         $r['has_hatch_vml'] = isset($pairs['hatch_vml']);
@@ -229,7 +233,12 @@ function poolToggle(int $id, bool $enable): void {
 function poolResetAccount(int $id): void {
     $acc = poolGet($id);
     check((bool)$acc, '号池账号不存在');
-    query("UPDATE muse_accounts SET status='active', cooldown_until=NULL, fail_count=0, active_jobs=0, last_error='', updated_at=" . nowSql() . ' WHERE id=?', $id);
+    query(
+        "UPDATE muse_accounts SET status='active', cooldown_until=NULL, fail_count=0,
+         active_jobs=(SELECT COUNT(*) FROM jobs WHERE account_id=? AND state IN ('running','poll')),
+         last_error='', updated_at=" . nowSql() . ' WHERE id=?',
+        $id, $id
+    );
 }
 
 function poolDelete(int $id): void {
@@ -248,7 +257,7 @@ function poolResetActiveJobs(): void {
 }
 
 function poolAcquire(array $excludeIds = [], int $modelId = 0, bool $textOnly = false): ?array {
-    db()->beginTransaction();
+    beginWriteTransaction();
     try {
         query("UPDATE muse_accounts SET status='active', cooldown_until=NULL WHERE status='cooldown' AND cooldown_until IS NOT NULL AND cooldown_until<=" . nowSql());
         $params = [];
@@ -258,7 +267,7 @@ function poolAcquire(array $excludeIds = [], int $modelId = 0, bool $textOnly = 
             $notIn = ' AND id NOT IN (' . implode(',', array_fill(0, count($excludeIds), '?')) . ')';
             $params = $excludeIds;
         }
-        $notIn .= $modelId ? " AND id=$modelId" : ($textOnly ? " AND mode='muse_api'" : " AND mode IN ('muse_cookie','muse_api')");
+        $notIn .= $modelId ? " AND id=$modelId" : " AND mode IN ('muse_cookie','muse_api')";
         $sql = "SELECT * FROM muse_accounts WHERE status='active' AND active_jobs < max_concurrency$notIn
                 ORDER BY active_jobs ASC, COALESCE(last_used_at, '1970-01-01 00:00:00') ASC, id ASC LIMIT 1" . forUpdateSql();
         $acc = query($sql, ...$params)->fetch();

@@ -12,7 +12,9 @@ CREATE TABLE orders (
  amount INT NOT NULL,
  points INT NOT NULL,
  trade VARCHAR(80) UNIQUE,
- paid DATETIME
+ paid DATETIME,
+ INDEX idx_orders_owner(owner, paid),
+ INDEX idx_orders_paid(paid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE boards (
@@ -21,7 +23,9 @@ CREATE TABLE boards (
  shared BOOLEAN NOT NULL,
  title VARCHAR(80) NOT NULL,
  graph JSON NOT NULL,
- version INT DEFAULT 1
+ version INT DEFAULT 1,
+ INDEX idx_boards_owner(owner, id),
+ INDEX idx_boards_shared(shared, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE muse_accounts (
@@ -73,5 +77,37 @@ CREATE TABLE jobs (
  updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
  INDEX(state, updated, id),
  INDEX(board, owner),
+ INDEX idx_jobs_owner_board_node(owner, board, node, state),
  INDEX(account_id, state)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE admin_credits (
+ token CHAR(32) PRIMARY KEY,
+ operator_id BIGINT NOT NULL,
+ owner BIGINT NOT NULL,
+ delta BIGINT NOT NULL,
+ old_balance BIGINT NOT NULL,
+ new_balance BIGINT NOT NULL,
+ reason VARCHAR(255) NOT NULL,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ INDEX idx_admin_credits_owner(owner, created_at),
+ INDEX idx_admin_credits_created(created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE muse_mail (
+ id INT PRIMARY KEY,
+ host VARCHAR(255) NOT NULL,
+ port INT NOT NULL,
+ security VARCHAR(12) NOT NULL,
+ sender VARCHAR(254) NOT NULL,
+ username VARCHAR(254) NOT NULL,
+ secret TEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE muse_codes (
+ ticket VARCHAR(64) PRIMARY KEY,
+ digest VARCHAR(255) NOT NULL,
+ expires BIGINT NOT NULL,
+ attempts INT NOT NULL,
+ INDEX idx_muse_codes_expires(expires)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

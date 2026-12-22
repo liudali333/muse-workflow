@@ -1,5 +1,5 @@
 'use strict'
-const board=$('main'), selected=new Set(), cards=new ResizeObserver(lines)
+const board=$('main'), selected=new Set(), cards=new ResizeObserver(scheduleLines)
 let z=1, panX=0, panY=0
 const cardOf=n=>document.getElementById(n.id)
 const mid=n=>n.y+cardOf(n).offsetHeight/2
@@ -66,17 +66,53 @@ function moveNodes(e,n){
   const bound=(v,k)=>Math.max(...group.map(g=>-g[k]),Math.min(Math.round(v/z),...group.map(g=>3000-g[k])))
   drag(e,(dx,dy)=>{
     const u=bound(dx,'x'),v=bound(dy,'y')
+    if(!u&&!v)return
     for(const {a,x,y} of group){a.x=x+u;a.y=y+v;place(a)}
-    dirty=true;lines()
+    const was=dirty;dirty=true;if(!was)syncTabs();scheduleLines()
   })
 }
 const box=$('#marquee'),mode=$('#selectBox')
 mode.onclick=()=>mode.ariaPressed=String(mode.ariaPressed!=='true')
+const pinchPointers=new Map()
+let pinchStart=null
+function beginPinch(){
+  const pts=[...pinchPointers.values()]
+  if(pts.length<2)return
+  const [a,b]=pts,r=board.getBoundingClientRect()
+  const mx=(a.x+b.x)/2-r.left,my=(a.y+b.y)/2-r.top
+  pinchStart={dist:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),wx:(mx-panX)/z,wy:(my-panY)/z,z}
+}
+board.addEventListener('pointerdown',e=>{
+  if(e.pointerType!=='touch')return
+  pinchPointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+  if(pinchPointers.size===2){
+    board.onpointermove=board.onpointerup=board.onlostpointercapture=null
+    beginPinch()
+  }
+},true)
+board.addEventListener('pointermove',e=>{
+  if(!pinchPointers.has(e.pointerId))return
+  pinchPointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+  if(pinchPointers.size===2&&pinchStart){
+    e.preventDefault()
+    const [a,b]=[...pinchPointers.values()],r=board.getBoundingClientRect()
+    const dist=Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))
+    const mx=(a.x+b.x)/2-r.left,my=(a.y+b.y)/2-r.top
+    z=Math.min(2.5,Math.max(.08,pinchStart.z*(dist/pinchStart.dist)))
+    panX=mx-pinchStart.wx*z;panY=my-pinchStart.wy*z;paintView()
+  }
+},true)
+for(const ev of ['pointerup','pointercancel'])board.addEventListener(ev,e=>{
+  pinchPointers.delete(e.pointerId)
+  if(pinchPointers.size<2)pinchStart=null
+},true)
 board.onpointerdown=e=>{
-  if(e.target.closest('article')||e.button)return
+  if(pinchPointers.size>=2||e.target.closest('article')||e.button)return
+  if(typeof narrow!=='undefined'&&narrow.matches&&!drawer.hidden)foldPanel(true)
+  if(typeof compactScreen!=='undefined'&&compactScreen.matches&&!$('#rail').hidden)toggleRail(false)
   link='';highlightPorts();selectNodes([])
   const x=panX,y=panY
-  if(!e.shiftKey&&mode.ariaPressed!=='true')return drag(e,(dx,dy)=>{panX=x+dx;panY=y+dy;paintView()})
+  if(!e.shiftKey&&mode.ariaPressed!=='true')return drag(e,(dx,dy)=>{if(pinchPointers.size>=2)return;panX=x+dx;panY=y+dy;paintView()})
   drag(e,(dx,dy,v)=>{
     box.hidden=false
     Object.assign(box.style,{left:Math.min(e.clientX,v.clientX)+'px',top:Math.min(e.clientY,v.clientY)+'px',width:Math.abs(dx)+'px',height:Math.abs(dy)+'px'})
@@ -106,15 +142,4 @@ function wire(e,n){
     if(input){link=n.id;input.click()}
     link=''
   })
-}
-function insertNode(kind){
-  const clamp=v=>Math.max(0,Math.min(3000,Math.round(v)))
-  let x=clamp((board.clientWidth/2-panX)/z-136),y=clamp((board.clientHeight/2-panY)/z-100)
-  for(let i=0;i<100&&nodes.some(n=>Math.abs(n.x-x)<290&&y<n.y+cardOf(n).offsetHeight+20&&y+260>n.y);i++){
-    y+=280
-    if(y>3000){y=0;x=(x+310)%3001}
-  }
-  const nid=add(kind,x,y)
-  dirty=true;draw();selectNodes([nid])
-  panX=(board.clientWidth+56)/2-(x+136)*z;panY=board.clientHeight/2-mid(find(nid))*z;paintView()
 }

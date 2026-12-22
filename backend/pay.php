@@ -14,6 +14,9 @@ function verifyWx(array $h,string $raw): void {
 }
 function nativePay(int $uid,int $yuan): string {
     check(in_array($yuan,[10,50,100],true));
+    if (function_exists('reserveRateSlot')) {
+        reserveRateSlot('pay:'.$uid, 15, 600, '下单过于频繁，请稍后再试');
+    }
     $order=bin2hex(random_bytes(16));
     $merchant=config('MCHID');
     $body=json_encode(['appid'=>config('APPID'),'mchid'=>$merchant,'description'=>'Muse 创作积分',
@@ -25,7 +28,6 @@ function nativePay(int $uid,int $yuan): string {
     check(openssl_sign("POST\n$path\n$ts\n$nonce\n$body\n",$sig,'file://'.config('PRIVATE_FILE'),OPENSSL_ALGO_SHA256));
     $auth=sprintf('WECHATPAY2-SHA256-RSA2048 mchid="%s",nonce_str="%s",timestamp="%s",serial_no="%s",signature="%s"',
         $merchant,$nonce,$ts,config('SERIAL'),base64_encode($sig));
-    query('INSERT INTO orders(id,owner,amount,points) VALUES(?,?,?,?)',$order,$uid,$yuan*100,$yuan*10);
     $ch=curl_init('https://api.mch.weixin.qq.com'.$path);
     $headers=[];
     curl_setopt_array($ch,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>12,CURLOPT_POSTFIELDS=>$body,
@@ -42,6 +44,7 @@ function nativePay(int $uid,int $yuan): string {
     verifyWx($headers,$raw);
     $url=json_decode($raw,true,16,JSON_THROW_ON_ERROR)['code_url']??'';
     check(str_starts_with($url,'weixin://'));
+    query('INSERT INTO orders(id,owner,amount,points) VALUES(?,?,?,?)',$order,$uid,$yuan*100,$yuan*10);
     return $url;
 }
 function payment(array $p): void {
@@ -53,6 +56,11 @@ function payment(array $p): void {
         check($o['trade']===$p['transaction_id']);
         return;
     }
-    query('UPDATE orders SET trade=?,paid='.nowSql().' WHERE id=?',$p['transaction_id'],$o['id']);
-    query('UPDATE users SET balance=balance+? WHERE id=?',$o['points'],$o['owner']);
+    $updated=query('UPDATE orders SET trade=?,paid='.nowSql().' WHERE id=? AND paid IS NULL',$p['transaction_id'],$o['id'])->rowCount();
+    if ($updated !== 1) {
+        $again=query('SELECT trade,paid FROM orders WHERE id=?',$o['id'])->fetch();
+        check($again && $again['paid'] && $again['trade']===$p['transaction_id']);
+        return;
+    }
+    query('UPDATE users SET balance=balance+? WHERE id=?',(int)$o['points'],(int)$o['owner']);
 }

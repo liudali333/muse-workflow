@@ -1,7 +1,9 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/core.php';
+require __DIR__ . '/mail.php';
 require __DIR__ . '/graph.php';
+require __DIR__ . '/models.php';
 require __DIR__ . '/pay.php';
 require __DIR__ . '/pool.php';
 require __DIR__ . '/muse_client.php';
@@ -28,8 +30,22 @@ rejects(fn() => mediaPath('/v1/media/../admin.png'));
 check(mediaPath('http://localhost:18610/v1/media/img_a.webp') === '/v1/media/img_a.webp');
 check(validateRemoteMediaUrl('https://cdn.muse.ai/out/v1.mp4?sig=abc') === 'https://cdn.muse.ai/out/v1.mp4?sig=abc');
 rejects(fn() => validateRemoteMediaUrl('file:///etc/passwd'));
+rejects(fn() => validateRemoteMediaUrl('http://127.0.0.1/secret.png'));
+rejects(fn() => validateRemoteMediaUrl('http://169.254.169.254/latest/meta-data/'));
+rejects(fn() => validateRemoteMediaUrl('http://localhost:8080/a.png'));
+rejects(fn() => validateRemoteMediaUrl('http://[::1]/a.png'));
+rejects(fn() => validateRemoteMediaUrl('http://[::ffff:127.0.0.1]/a.png'));
+check(validateRemoteMediaUrl('http://127.0.0.1:18610/v1/media/a.png', true) === 'http://127.0.0.1:18610/v1/media/a.png');
+check(museResolveRedirectUrl('https://cdn.example.com/a/b.mp4', '/c/d.mp4') === 'https://cdn.example.com/c/d.mp4');
+check(museResolveRedirectUrl('https://cdn.example.com/a/b.mp4', 'e.mp4') === 'https://cdn.example.com/a/e.mp4');
 check(charge('text') === PRICE['text']);
 rejects(fn() => charge('loadImage'));
+
+// Graph cycle detection
+$loopPlain = ['id'=>'nl1','kind'=>'text','text'=>'a','from'=>'','inputs'=>['nl2']] + $n;
+$loopWriter = ['id'=>'nl2','kind'=>'text','generator'=>true,'text'=>'b','from'=>'','inputs'=>['nl1']] + $n;
+rejects(fn() => graph([$loopPlain, $loopWriter]));
+rejects(fn() => graph([['from' => 'n2'] + $i]));
 
 // Loading nodes -> editable prompt -> writer -> editable result -> image.
 $pic = ['id'=>'na','kind'=>'loadImage','assetId'=>11,'assetNo'=>1,'text'=>''] + $t;
@@ -68,6 +84,74 @@ check(museClassifyHttpError(401, '') === 'auth');
 check(museClassifyHttpError(429, 'rate limit') === 'rate_limit');
 check(museClassifyHttpError(400, 'violates safety policy') === 'fatal');
 check(museClassifyHttpError(502, 'bad gateway') === 'transient');
+check(museInspectSession(['status' => 'assigned', 'vm_id' => 'vm-123', 'vm_state' => 'RUNNING'])['ok'] === true);
+check(museInspectSession(['status' => 'assigned', 'vm_id' => 'vm-123'])['vm_id'] === 'vm-123');
+check(museInspectSession(['success' => true, 'data' => ['vmId' => 'vm-9', 'user' => ['viewer_id' => 'u1']]])['ok'] === true);
+check(museInspectSession(['authenticated' => false, 'vm_id' => 'vm-1'])['ok'] === false);
+check(museInspectSession(['status' => 'unauthenticated'])['reason'] === 'unauthenticated');
+check(museInspectSession(['status' => 'unassigned'])['reason'] === 'unassigned');
+check(museInspectSession([])['ok'] === false);
+
+// Hatch pure-PHP X25519 (RFC 7748 Section 6.1 official test vectors)
+$baseU = "\x09" . str_repeat("\x00", 31);
+$alicePriv = hex2bin('77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a');
+$alicePubExpected = '8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a';
+$bobPriv = hex2bin('5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb');
+$bobPubExpected = 'de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f';
+$sharedExpected = '4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742';
+$alicePub = hatchX25519Pure($alicePriv, $baseU);
+$bobPub = hatchX25519Pure($bobPriv, $baseU);
+check(bin2hex($alicePub) === $alicePubExpected, 'RFC 7748 Alice pubkey');
+check(bin2hex($bobPub) === $bobPubExpected, 'RFC 7748 Bob pubkey');
+check(bin2hex(hatchX25519Pure($alicePriv, $bobPub)) === $sharedExpected, 'RFC 7748 Alice shared');
+check(bin2hex(hatchX25519Pure($bobPriv, $alicePub)) === $sharedExpected, 'RFC 7748 Bob shared');
+
+// Hatch Noise_XX_25519_AESGCM_SHA256 full initiator <-> responder handshake + transport
+$init = new HatchNoiseXXInitiator();
+$respSS = new HatchSymmetricState();
+$respStatic = hatchX25519Keypair();
+$respEph = hatchX25519Keypair();
+$m1 = $init->writeMessage1("\x0a\x20" . str_repeat("\x42", 32));
+$re = substr($m1, 0, 32);
+$respSS->mixHash($re);
+$m1Payload = $respSS->decryptAndHash(substr($m1, 32));
+check($m1Payload === "\x0a\x20" . str_repeat("\x42", 32), 'Noise m1 payload');
+$respSS->mixHash($respEph['pub']);
+$respSS->mixKey(hatchX25519($respEph['priv'], $re));
+$encRespStatic = $respSS->encryptAndHash($respStatic['pub']);
+$respSS->mixKey(hatchX25519($respStatic['priv'], $re));
+$encRespPayload = $respSS->encryptAndHash('hello-init');
+$m2 = $respEph['pub'] . $encRespStatic . $encRespPayload;
+check($init->readMessage2($m2) === 'hello-init', 'Noise m2 payload');
+$m3 = $init->writeMessage3('hello-resp');
+$initStaticPub = $respSS->decryptAndHash(substr($m3, 0, 48));
+$respSS->mixKey(hatchX25519($respEph['priv'], $initStaticPub));
+check($respSS->decryptAndHash(substr($m3, 48)) === 'hello-resp', 'Noise m3 payload');
+[$initTx, $initRx] = $init->split();
+[$respRx, $respTx] = $respSS->split();
+check($respRx->decryptWithAD('', $initTx->encryptWithAD('', 'ping-1')) === 'ping-1', 'Noise init->resp');
+check($initRx->decryptWithAD('', $respTx->encryptWithAD('', 'pong-1')) === 'pong-1', 'Noise resp->init');
+
+// Hatch protobuf framing & chunk reassembly + history media extraction
+$appRespBytes = hatchFieldVarint(1, 200)
+    . hatchFieldBytes(2, hatchFieldBytes(1, 'Content-Type') . hatchFieldBytes(2, 'application/json'))
+    . hatchFieldBytes(3, '{"ok":true}')
+    . hatchFieldBool(4, true);
+$svcFrameBytes = hatchFieldVarint(1, 7) . hatchFieldBytes(3, $appRespBytes);
+$svcRespBytes = hatchFieldBytes(1, $svcFrameBytes);
+$reasm = new HatchReassembler();
+$assembled = null;
+foreach (hatchSplitNoisePayload($svcRespBytes) as $chunk) {
+    $assembled = $reasm->feed($chunk);
+}
+check($assembled === $svcRespBytes, 'Noise chunk reassembly');
+$decodedFrame = hatchDecodeServiceFrame(hatchDecodeServiceResponse($assembled));
+check($decodedFrame['stream_id'] === 7 && $decodedFrame['kind'] === 'response' && $decodedFrame['response']['status'] === 200 && $decodedFrame['response']['body'] === '{"ok":true}' && $decodedFrame['response']['end_body'] === true, 'ServiceFrame decode');
+$histMedia = hatchExtractMedia([
+    ['event_name' => 'message.assistant', 'payload' => ['text' => 'Here is your image: sandbox:///outputs/pic1.png', 'resources' => [['kind' => 'video', 'path' => '/outputs/v1.mp4']]]],
+]);
+check(count($histMedia) === 2 && $histMedia[0]['kind'] === 'image' && $histMedia[0]['path'] === 'outputs/pic1.png' && $histMedia[1]['kind'] === 'video', 'extractMedia');
+check(hatchIsRefusal('Sorry, content policy violation') === true && hatchIsRefusal('Generating your lighthouse image now...') === false, 'refusal detection');
 
 echo "Unit tests OK\n";
 if (($argv[1] ?? '') !== '--db') exit;
@@ -96,18 +180,37 @@ try {
     check((int)query('SELECT balance FROM users WHERE id=?', $uid)->fetchColumn() === 101);
     check(query('SELECT error FROM jobs WHERE id=?', $job)->fetchColumn() === 'test refund');
 
-    // Account pool DB tests
+    // Account pool DB tests & model isolation
     $a1 = poolSave(['name' => 't-acc-' . bin2hex(random_bytes(3)), 'mode' => 'muse_cookie', 'cookie' => 'hatch_sess=s1; hatch_vml=v1', 'max_concurrency' => 1]);
     $a2 = poolSave(['name' => 't-acc-' . bin2hex(random_bytes(3)), 'mode' => 'muse_cookie', 'cookie' => 'hatch_sess=s2; hatch_vml=v2', 'max_concurrency' => 1]);
+    query("INSERT INTO muse_accounts(name,mode,base_url,api_key,cookie,status) VALUES(?,?,?,?,'','active')", 't-model-' . bin2hex(random_bytes(3)), 'model_image', 'https://api.example.com', 'k');
+    $mId = (int)db()->lastInsertId();
+    $listed = poolList(true);
+    check($listed['stats']['total'] === 2 && $listed['stats']['active'] === 2);
+    checkRoutes([['kind' => 'image', 'modelId' => 0], ['kind' => 'video', 'modelId' => 0], ['kind' => 'image', 'modelId' => $mId]]);
     poolRelease($a1, false, '429 limit', 'rate_limit');
     check(poolGet($a1)['status'] === 'cooldown');
     poolRelease($a2, false, '401 expired', 'auth');
     check(poolGet($a2)['status'] === 'invalid');
+    // Resetting an account with an active running job keeps accurate active_jobs count
+    query("INSERT INTO jobs(owner,board,node,token,kind,prompt,ratio,cost,state,account_id) VALUES(?,1,'n1',?,'image','x','1:1',1,'running',?)", $uid, bin2hex(random_bytes(16)), $a1);
     poolResetAccount($a1);
+    check((int)poolGet($a1)['active_jobs'] === 1 && poolGet($a1)['status'] === 'active');
     poolResetAccount($a2);
-    check(poolGet($a1)['status'] === 'active' && poolGet($a2)['status'] === 'active');
+    check(poolGet($a2)['status'] === 'active');
+    query('DELETE FROM jobs WHERE account_id=?', $a1);
     poolDelete($a1);
     poolDelete($a2);
+    query('DELETE FROM muse_accounts WHERE id=?', $mId);
+
+    // Rate-limit helpers
+    $rk = 'login_test:' . bin2hex(random_bytes(4));
+    checkRateAvailable($rk, 2);
+    recordRateFailure($rk, 300);
+    recordRateFailure($rk, 300);
+    rejects(fn() => checkRateAvailable($rk, 2));
+    clearRateKey($rk);
+    checkRateAvailable($rk, 2);
 
     echo "DB tests OK\n";
 } finally {

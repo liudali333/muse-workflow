@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/hatch.php';
+
 class MuseApiException extends RuntimeException {
     public function __construct(string $message, public string $kind = 'transient', int $code = 0) {
         parent::__construct($message, $code);
@@ -21,75 +23,176 @@ function museClassifyHttpError(int $code, string $body): string {
     return 'transient';
 }
 
+function museResolveRedirectUrl(string $currentUrl, string $location): string {
+    $location = trim($location);
+    check($location !== '' && strlen($location) <= 2048, '重定向地址无效');
+    if (preg_match('~^https?://~i', $location)) {
+        return $location;
+    }
+    $base = parse_url($currentUrl);
+    $scheme = strtolower($base['scheme'] ?? '');
+    $host = $base['host'] ?? '';
+    check(in_array($scheme, ['http', 'https'], true) && $host !== '', '重定向地址无效');
+    $port = isset($base['port']) ? ':' . $base['port'] : '';
+    if (str_starts_with($location, '//')) {
+        return $scheme . ':' . $location;
+    }
+    if (str_starts_with($location, '/')) {
+        return $scheme . '://' . $host . $port . $location;
+    }
+    $dir = preg_replace('~/[^/]*$~', '/', (string)($base['path'] ?? '/'));
+    return $scheme . '://' . $host . $port . $dir . $location;
+}
+
+function museResolveProxy(array $account, string $targetUrl = ''): string {
+    $own = trim((string)($account['proxy'] ?? ''));
+    if ($own !== '') return $own;
+    if ($targetUrl !== '') {
+        $host = strtolower(trim((string)(parse_url($targetUrl, PHP_URL_HOST) ?? ''), '[]'));
+        if (in_array($host, ['127.0.0.1', 'localhost', '::1'], true)) {
+            return '';
+        }
+    }
+    $global = trim((string)(getenv('MUSE_PROXY') ?: appConfig('muse_proxy', '')));
+    if ($global !== '') return $global;
+    $envProxy = getenv('HTTPS_PROXY') ?: getenv('https_proxy') ?: getenv('ALL_PROXY') ?: getenv('all_proxy') ?: '';
+    return is_string($envProxy) ? trim($envProxy) : '';
+}
+
 function museCurlRequest(array $account, string $url, string $method = 'GET', ?array $jsonBody = null, int $timeout = 60, array $extraHeaders = []): array {
-    $ch = curl_init($url);
-    $setCookies = [];
-    $headers = [
-        'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        'Accept: application/json, text/plain, */*',
-    ];
-    if (($account['mode'] ?? '') === 'muse_cookie') {
-        $base = rtrim((string)($account['base_url'] ?: 'https://muse.ai'), '/');
-        $headers[] = 'Origin: ' . $base;
-        $headers[] = 'Referer: ' . $base . '/';
-        if (!empty($account['cookie'])) {
-            $headers[] = 'Cookie: ' . $account['cookie'];
-        }
-    } else {
-        if (!empty($account['api_key'])) {
-            $headers[] = 'Authorization: Bearer ' . $account['api_key'];
-        }
-    }
-    if ($jsonBody !== null) {
-        $headers[] = 'Content-Type: application/json';
-    }
-    foreach ($extraHeaders as $h) {
-        $headers[] = $h;
-    }
+    $baseOrigin = urlOrigin((string)($account['base_url'] ?: 'https://muse.ai'));
+    $currentUrl = $url;
+    $currentMethod = strtoupper($method);
+    $currentBody = $jsonBody;
+    $maxRedirects = 5;
 
-    $opts = [
-        CURLOPT_CUSTOMREQUEST => $method,
-        CURLOPT_HTTPHEADER => $headers,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_MAXREDIRS => 5,
-        CURLOPT_CONNECTTIMEOUT => 12,
-        CURLOPT_TIMEOUT => $timeout,
-        CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$setCookies): int {
-            if (stripos($line, 'set-cookie:') === 0) {
-                $setCookies[] = trim(substr($line, 11));
+    for ($hop = 0; $hop <= $maxRedirects; $hop++) {
+        $sameOrigin = urlOrigin($currentUrl) === $baseOrigin;
+        if (!$sameOrigin) {
+            validateRemoteMediaUrl($currentUrl);
+            assertPublicHost((string)(parse_url($currentUrl, PHP_URL_HOST) ?? ''));
+        }
+
+        $ch = curl_init($currentUrl);
+        $setCookies = [];
+        $location = '';
+        $headerMap = [
+            'user-agent' => 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'accept' => 'Accept: application/json, text/plain, */*',
+        ];
+        if ($sameOrigin) {
+            if (($account['mode'] ?? '') === 'muse_cookie') {
+                $base = rtrim((string)($account['base_url'] ?: 'https://muse.ai'), '/');
+                $headerMap['origin'] = 'Origin: ' . $base;
+                $headerMap['referer'] = 'Referer: ' . $base . '/';
+                if (!empty($account['cookie'])) {
+                    $headerMap['cookie'] = 'Cookie: ' . $account['cookie'];
+                }
+            } elseif (!empty($account['api_key'])) {
+                $headerMap['authorization'] = 'Authorization: Bearer ' . $account['api_key'];
             }
-            return strlen($line);
-        },
-    ];
-    if ($jsonBody !== null) {
-        $opts[CURLOPT_POSTFIELDS] = json_encode($jsonBody, JSON_THROW_ON_ERROR);
-    }
-    if (!empty($account['proxy'])) {
-        $opts[CURLOPT_PROXY] = $account['proxy'];
-    }
-    curl_setopt_array($ch, $opts);
-    $body = curl_exec($ch);
-    $err = curl_error($ch);
-    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    $ctype = (string)(curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: '');
-    curl_close($ch);
+        }
+        if ($currentBody !== null) {
+            $headerMap['content-type'] = 'Content-Type: application/json';
+        }
+        foreach ($extraHeaders as $h) {
+            $pos = strpos($h, ':');
+            if ($pos !== false) {
+                $headerMap[strtolower(trim(substr($h, 0, $pos)))] = $h;
+            } else {
+                $headerMap[] = $h;
+            }
+        }
+        $headers = array_values($headerMap);
 
-    if ($setCookies && !empty($account['id']) && ($account['mode'] ?? '') === 'muse_cookie') {
-        $merged = poolMergeSetCookies((string)$account['cookie'], $setCookies);
-        if ($merged !== (string)$account['cookie']) {
-            poolUpdateCookie((int)$account['id'], $merged);
+        $opts = [
+            CURLOPT_CUSTOMREQUEST => $currentMethod,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_CONNECTTIMEOUT => 12,
+            CURLOPT_TIMEOUT => $timeout,
+            CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$setCookies, &$location): int {
+                if (stripos($line, 'set-cookie:') === 0) {
+                    $setCookies[] = trim(substr($line, 11));
+                } elseif (stripos($line, 'location:') === 0) {
+                    $location = trim(substr($line, 9));
+                }
+                return strlen($line);
+            },
+        ];
+        if ($currentBody !== null) {
+            $opts[CURLOPT_POSTFIELDS] = json_encode($currentBody, JSON_THROW_ON_ERROR);
+        }
+        $proxy = museResolveProxy($account, $currentUrl);
+        if ($proxy !== '') {
+            $opts[CURLOPT_PROXY] = $proxy;
+        }
+        curl_setopt_array($ch, $opts);
+        $body = curl_exec($ch);
+        $err = curl_error($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $ctype = (string)(curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: '');
+        curl_close($ch);
+
+        if ($sameOrigin && $setCookies && !empty($account['id']) && ($account['mode'] ?? '') === 'muse_cookie') {
+            $merged = poolMergeSetCookies((string)$account['cookie'], $setCookies);
+            if ($merged !== (string)$account['cookie']) {
+                $account['cookie'] = $merged;
+                poolUpdateCookie((int)$account['id'], $merged);
+            }
+        }
+
+        if ($body === false) {
+            throw new MuseApiException('网络请求失败：' . $err, 'transient');
+        }
+        if (in_array($code, [301, 302, 303, 307, 308], true) && $location !== '' && $hop < $maxRedirects) {
+            $currentUrl = museResolveRedirectUrl($currentUrl, $location);
+            if (in_array($code, [301, 302, 303], true) && $currentMethod !== 'HEAD') {
+                $currentMethod = 'GET';
+                $currentBody = null;
+            }
+            continue;
+        }
+        return ['code' => $code, 'body' => $body, 'content_type' => $ctype, 'set_cookies' => $setCookies];
+    }
+    throw new MuseApiException('重定向次数过多', 'transient');
+}
+
+function museInspectSession(mixed $data): array {
+    if (!is_array($data)) return ['ok' => false, 'vm_id' => '', 'reason' => 'format'];
+    $scopes = [$data];
+    if (isset($data['data']) && is_array($data['data'])) {
+        $scopes[] = $data['data'];
+    }
+    foreach ($scopes as $p) {
+        if (($p['authenticated'] ?? null) === false || ($p['loggedIn'] ?? null) === false || ($p['logged_in'] ?? null) === false) {
+            return ['ok' => false, 'vm_id' => '', 'reason' => 'unauthenticated'];
+        }
+        $status = strtolower(trim((string)($p['status'] ?? '')));
+        if (in_array($status, ['unauthenticated', 'unauthorized', 'expired', 'invalid', 'logged_out', 'guest', 'error'], true)) {
+            return ['ok' => false, 'vm_id' => '', 'reason' => 'unauthenticated'];
+        }
+        if ($status === 'unassigned') {
+            return ['ok' => false, 'vm_id' => '', 'reason' => 'unassigned'];
         }
     }
-
-    if ($body === false) {
-        throw new MuseApiException('网络请求失败：' . $err, 'transient');
+    foreach ($scopes as $p) {
+        $vmId = trim((string)($p['vm_id'] ?? $p['vmId'] ?? ''));
+        $status = strtolower(trim((string)($p['status'] ?? '')));
+        $vmState = trim((string)($p['vm_state'] ?? $p['vmState'] ?? ''));
+        $hatchOk = isset($p['hatch']) && is_array($p['hatch']) && (!empty($p['hatch']['enabled']) || !empty($p['hatch']['gateway']) || !empty($p['hatch']['vm_id']) || !empty($p['hatch']['vmId']));
+        $hasIdentity = !empty($p['user']) || !empty($p['authenticated']) || !empty($p['loggedIn']) || !empty($p['logged_in'])
+            || !empty($p['id']) || !empty($p['uid']) || !empty($p['viewer_id']) || !empty($p['email']) || !empty($p['session']);
+        if ($vmId !== '' || $status === 'assigned' || $vmState !== '' || $hatchOk || $hasIdentity) {
+            return ['ok' => true, 'vm_id' => $vmId, 'reason' => 'ok'];
+        }
     }
-    return ['code' => $code, 'body' => $body, 'content_type' => $ctype, 'set_cookies' => $setCookies];
+    return ['ok' => false, 'vm_id' => '', 'reason' => 'unknown'];
 }
 
 // Only expose fixed labels, never response bodies, raw headers or transport errors.
-function museCheckFailure(?array $response): string {
+function museCheckFailure(?array $response, string $detailReason = ''): string {
     if (!$response) return '网络连接异常，未收到 HTTP 响应';
     $code = (int)$response['code'];
     $mime = strtolower(trim(explode(';', $response['content_type'] ?? '')[0]));
@@ -108,6 +211,8 @@ function museCheckFailure(?array $response): string {
         $code >= 300 && $code < 400 => '收到重定向，无法确认登录状态',
         $code < 200 || $code >= 300 => '检测请求异常',
         !is_array(json_decode($response['body'] ?? '', true)) => '响应格式异常，无法确认登录状态',
+        $detailReason === 'unauthenticated' => 'Cookie 登录态已失效，请重新获取',
+        $detailReason === 'unassigned' => '会话未分配可用工作区，请先在网页端打开 Muse',
         default => '无法确认登录状态'
     };
     return "{$reason}（HTTP {$code} · {$type}）";
@@ -122,10 +227,11 @@ function museCheckAccount(array $account): array {
         query("UPDATE muse_accounts SET status='active', fail_count=0, cooldown_until=NULL, last_error='', last_check_at=" . nowSql() . ' WHERE id=?', $id);
         return ['ok' => true, 'message' => '模拟模式测活通过'];
     }
+    $detailReason = '';
     try {
         $base = rtrim((string)$account['base_url'], '/');
         if ($account['mode'] === 'muse_cookie') {
-            $res = museCurlRequest($account, $base . '/api/session', 'GET', null, 15);
+            $res = museCurlRequest($account, $base . '/api/session?vm_state=live', 'GET', null, 15, hatchCookieHeaders($base));
             if ($res['code'] === 401 || $res['code'] === 403) {
                 throw new MuseApiException('认证或访问受限', 'auth');
             }
@@ -133,13 +239,18 @@ function museCheckAccount(array $account): array {
                 throw new MuseApiException('会话检测异常 HTTP ' . $res['code'], museClassifyHttpError($res['code'], $res['body']));
             }
             $data = json_decode($res['body'], true);
-            $authed = is_array($data) && (!empty($data['user']) || !empty($data['authenticated']) || !empty($data['id']) || !empty($data['email']) || !empty($data['session']));
-            if (!$authed) {
+            $session = museInspectSession($data);
+            if (!$session['ok']) {
+                $detailReason = $session['reason'];
                 throw new MuseApiException('无法确认登录状态', 'auth');
             }
-            // Silent VM wake keep-alive (best-effort)
+            // Silent VM wake keep-alive (best-effort, using latest refreshed cookies)
             try {
-                museCurlRequest($account, $base . '/api/hatch/vm/wake', 'POST', [], 12);
+                $freshAcc = poolGet($id) ?: $account;
+                $wakeBody = $session['vm_id'] !== ''
+                    ? ['vm_id' => $session['vm_id'], 'retry_count' => 0, 'connect_attempt_id' => bin2hex(random_bytes(16))]
+                    : [];
+                museCurlRequest($freshAcc, $base . '/api/hatch/vm/wake', 'POST', $wakeBody, 12, hatchCookieHeaders($base));
             } catch (Throwable) {
                 // ignore optional wake failures
             }
@@ -155,7 +266,7 @@ function museCheckAccount(array $account): array {
         query("UPDATE muse_accounts SET status='active', fail_count=0, cooldown_until=NULL, last_error='', last_check_at=" . nowSql() . ' WHERE id=?', $id);
         return ['ok' => true, 'message' => 'API 节点可用'];
     } catch (MuseApiException $e) {
-        $message = museCheckFailure($res ?? null);
+        $message = museCheckFailure($res ?? null, $detailReason);
         $newStatus = $e->kind === 'rate_limit' ? 'cooldown' : 'invalid';
         query(
             'UPDATE muse_accounts SET status=?, last_error=?, last_check_at=' . nowSql() . ' WHERE id=?',
@@ -169,10 +280,12 @@ function museRunNodeDriver(array $account, array $payload): array {
     $node = getenv('MUSE_NODE') ?: (string)appConfig('muse_node', 'node');
     $driver = __DIR__ . '/muse-driver.mjs';
     check(is_file($driver), '缺少 muse-driver.mjs 驱动脚本');
+    $outFile = sys_get_temp_dir() . '/muse_node_' . bin2hex(random_bytes(6)) . '.out';
+    $errFile = sys_get_temp_dir() . '/muse_node_' . bin2hex(random_bytes(6)) . '.err';
     $spec = [
         0 => ['pipe', 'r'],
-        1 => ['pipe', 'w'],
-        2 => ['pipe', 'w'],
+        1 => ['file', $outFile, 'w'],
+        2 => ['file', $errFile, 'w'],
     ];
     $env = null;
     $cfgBrowser = (string)appConfig('muse_browser', '');
@@ -181,15 +294,33 @@ function museRunNodeDriver(array $account, array $payload): array {
     }
     $proc = proc_open([$node, $driver], $spec, $pipes, __DIR__, $env);
     if (!is_resource($proc)) {
+        @unlink($outFile);
+        @unlink($errFile);
         throw new MuseApiException('无法启动 Node 浏览器驱动，请确认已安装 Node.js 22+', 'transient');
     }
-    fwrite($pipes[0], json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
-    fclose($pipes[0]);
-    $stdout = stream_get_contents($pipes[1]);
-    $stderr = stream_get_contents($pipes[2]);
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-    $exit = proc_close($proc);
+    try {
+        fwrite($pipes[0], json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+        fclose($pipes[0]);
+        $deadline = microtime(true) + max(30, (int)(($payload['timeout_ms'] ?? 300000) / 1000) + 60);
+        $timedOut = false;
+        while (proc_get_status($proc)['running']) {
+            if (microtime(true) >= $deadline) {
+                $timedOut = true;
+                proc_terminate($proc, 9);
+                break;
+            }
+            usleep(100000);
+        }
+        $exit = proc_close($proc);
+        $stdout = is_file($outFile) ? (string)@file_get_contents($outFile) : '';
+        $stderr = is_file($errFile) ? (string)@file_get_contents($errFile) : '';
+    } finally {
+        @unlink($outFile);
+        @unlink($errFile);
+    }
+    if ($timedOut) {
+        throw new MuseApiException('Muse 浏览器驱动执行超时', 'transient');
+    }
 
     $parsed = json_decode(trim((string)$stdout), true);
     if (!is_array($parsed)) {
@@ -222,24 +353,10 @@ function sourceImageData(string $sourceLocalPath): string {
 }
 
 function museSubmitJob(array $account, array $job, ?string $sourceLocalPath = null): array {
-    if ($job['kind'] === 'text') {
-        $content=$job['prompt'];
-        if ($sourceLocalPath) {
-            $content=[
-                ['type'=>'text','text'=>$job['prompt']],
-                ['type'=>'image_url','image_url'=>['url'=>sourceImageData($sourceLocalPath)]],
-            ];
-        }
-        $res = museCurlRequest($account, rtrim($account['base_url'], '/') . '/v1/chat/completions', 'POST', [
-            'model' => $account['mode']==='model_text' ? $account['name'] : (getenv('MUSE_TEXT_MODEL') ?: 'muse-text'), 'messages' => [['role'=>'user','content'=>$content]], 'stream'=>false
-        ], 120);
-        $out = json_decode($res['body'], true)['choices'][0]['message']['content'] ?? null;
-        if ($res['code'] !== 200 || !is_string($out) || trim($out)==='' || strlen($out)>64000) {
-            throw new MuseApiException('文字模型未返回可用文本，HTTP '.$res['code'], 'fatal');
-        }
-        return ['state'=>'done','media_url'=>$out,'local_media'=>''];
-    }
     if (getenv('MUSE_MOCK') === '1') {
+        if ($job['kind'] === 'text') {
+            return ['state' => 'done', 'media_url' => 'Mock text output for: ' . $job['prompt'], 'local_media' => ''];
+        }
         $ext = $job['kind'] === 'video' ? 'mp4' : 'png';
         $fileName = 'job_' . $job['id'] . '.' . $ext;
         $target = localMediaFile($fileName);
@@ -253,41 +370,29 @@ function museSubmitJob(array $account, array $job, ?string $sourceLocalPath = nu
     }
 
     if ($account['mode'] === 'muse_cookie') {
-        $ext = $job['kind'] === 'video' ? 'mp4' : 'png';
-        $outName = 'job_' . $job['id'] . '.' . $ext;
-        $outPath = localMediaFile($outName);
-        $res = museRunNodeDriver($account, [
-            'action' => 'generate',
-            'kind' => $job['kind'],
-            'prompt' => $job['prompt'],
-            'ratio' => $job['ratio'],
-            'duration' => (int)($job['duration'] ?? 10),
-            'base_url' => rtrim((string)($account['base_url'] ?: 'https://muse.ai'), '/'),
-            'cookie' => (string)$account['cookie'],
-            'proxy' => (string)($account['proxy'] ?? ''),
-            'source_image_path' => $sourceLocalPath,
-            'output_path' => $outPath,
-            'timeout_ms' => $job['kind'] === 'video' ? 420000 : 180000,
-        ]);
-        if (!empty($res['saved_path']) && is_file($res['saved_path']) && filesize($res['saved_path']) > 0) {
-            $mime = (new finfo(FILEINFO_MIME_TYPE))->file($res['saved_path']) ?: '';
-            $realExt = extFromMime($mime, $ext);
-            $finalName = 'job_' . $job['id'] . '.' . $realExt;
-            $finalPath = localMediaFile($finalName);
-            if ($res['saved_path'] !== $finalPath) {
-                @rename($res['saved_path'], $finalPath);
-            }
-            return [
-                'state' => 'done',
-                'media_url' => (string)($res['media_url'] ?? ('/v1/media/' . $finalName)),
-                'local_media' => $finalName,
+        // Direct pure-PHP Hatch Noise WebSocket protocol (no Chrome or Node.js required)
+        return hatchRunJob($account, $job, $sourceLocalPath);
+    }
+
+    if ($job['kind'] === 'text') {
+        $content=$job['prompt'];
+        if ($sourceLocalPath) {
+            $content=[
+                ['type'=>'text','text'=>$job['prompt']],
+                ['type'=>'image_url','image_url'=>['url'=>sourceImageData($sourceLocalPath)]],
             ];
         }
-        if (!empty($res['media_url'])) {
-            $local = museDownloadMedia($account, (string)$res['media_url'], (int)$job['id'], $job['kind']);
-            return ['state' => 'done', 'media_url' => (string)$res['media_url'], 'local_media' => $local];
+        $res = museCurlRequest($account, rtrim($account['base_url'], '/') . '/v1/chat/completions', 'POST', [
+            'model' => $account['mode']==='model_text' ? $account['name'] : (getenv('MUSE_TEXT_MODEL') ?: 'muse-text'), 'messages' => [['role'=>'user','content'=>$content]], 'stream'=>false
+        ], 120);
+        if ($res['code'] < 200 || $res['code'] >= 300) {
+            throw new MuseApiException('文字模型返回 HTTP ' . $res['code'], museClassifyHttpError($res['code'], $res['body']));
         }
-        throw new MuseApiException('Muse 未返回媒体地址', 'transient');
+        $out = json_decode($res['body'], true)['choices'][0]['message']['content'] ?? null;
+        if (!is_string($out) || trim($out)==='' || strlen($out)>64000) {
+            throw new MuseApiException('文字模型未返回可用文本', 'transient');
+        }
+        return ['state'=>'done','media_url'=>$out,'local_media'=>''];
     }
 
     // muse_api mode (HTTP REST)
@@ -332,7 +437,26 @@ function museSubmitJob(array $account, array $job, ?string $sourceLocalPath = nu
         return ['state' => 'poll', 'remote' => $remote];
     }
     $url = $job['kind'] === 'image' ? (string)($r['data'][0]['url'] ?? '') : (string)($r['result']['url'] ?? $r['url'] ?? '');
-    $validated = validateRemoteMediaUrl($url);
+    if ($url === '' && $job['kind'] === 'image' && !empty($r['data'][0]['b64_json']) && is_string($r['data'][0]['b64_json'])) {
+        $bytes = base64_decode($r['data'][0]['b64_json'], true);
+        if ($bytes === false || $bytes === '') {
+            throw new MuseApiException('图片模型返回了无效的 Base64 数据', 'transient');
+        }
+        $mime = (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes) ?: '';
+        $ext = extFromMime($mime, '');
+        if (!in_array($ext, ['png', 'jpg', 'webp'], true)) {
+            throw new MuseApiException('图片模型返回了不支持的图片类型：' . $mime, 'transient');
+        }
+        $local = 'job_' . $job['id'] . '.' . $ext;
+        $tmp = mediaDir() . '/tmp_' . $job['id'] . '_' . bin2hex(random_bytes(4));
+        if (file_put_contents($tmp, $bytes) === false || !rename($tmp, localMediaFile($local))) {
+            @unlink($tmp);
+            throw new MuseApiException('保存本地图片失败', 'transient');
+        }
+        return ['state' => 'done', 'media_url' => '/v1/media/' . $local, 'local_media' => $local];
+    }
+    $allowPrivate = $url !== '' && !str_starts_with($url, '/') && urlOrigin($url) === urlOrigin($base);
+    $validated = validateRemoteMediaUrl($url, $allowPrivate);
     $local = museDownloadMedia($account, $validated, (int)$job['id'], $job['kind']);
     return ['state' => 'done', 'media_url' => $validated, 'local_media' => $local];
 }
@@ -356,7 +480,8 @@ function musePollVideo(array $account, string $remoteId): array {
     }
     if ($state === 'succeeded' || $state === 'completed') {
         $url = (string)($r['result']['url'] ?? $r['url'] ?? '');
-        return ['status' => 'succeeded', 'media_url' => validateRemoteMediaUrl($url)];
+        $allowPrivate = $url !== '' && !str_starts_with($url, '/') && urlOrigin($url) === urlOrigin($base);
+        return ['status' => 'succeeded', 'media_url' => validateRemoteMediaUrl($url, $allowPrivate)];
     }
     if (in_array($state, ['queued', 'running', 'processing', 'in_progress', 'pending'], true)) {
         return ['status' => 'processing'];
@@ -365,44 +490,68 @@ function musePollVideo(array $account, string $remoteId): array {
 }
 
 function museDownloadMedia(array $account, string $remoteUrl, int $jobId, string $kind): string {
-    $url = str_starts_with($remoteUrl, '/')
-        ? rtrim((string)$account['base_url'], '/') . $remoteUrl
-        : $remoteUrl;
-
+    $base = rtrim((string)$account['base_url'], '/');
+    $baseOrigin = urlOrigin($base);
+    $currentUrl = str_starts_with($remoteUrl, '/') ? $base . $remoteUrl : $remoteUrl;
     $tmp = mediaDir() . '/tmp_' . $jobId . '_' . bin2hex(random_bytes(4));
-    $fp = fopen($tmp, 'wb');
-    check($fp !== false, '无法写入本地媒体缓存目录');
+    $maxRedirects = 5;
+    $code = 0;
+    $err = '';
+    $ctype = '';
+    $ok = false;
 
-    $ch = curl_init($url);
-    $headers = [
-        'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    ];
-    $sameOrigin = static fn(string $s) => [parse_url($s, PHP_URL_SCHEME), parse_url($s, PHP_URL_HOST), parse_url($s, PHP_URL_PORT)];
-    if ($sameOrigin($url) !== $sameOrigin($account['base_url'])) {
-        // Signed CDN URLs must not receive provider credentials.
-    } elseif (($account['mode'] ?? '') === 'muse_cookie' && !empty($account['cookie'])) {
-        $headers[] = 'Cookie: ' . $account['cookie'];
-    } elseif (!empty($account['api_key'])) {
-        $headers[] = 'Authorization: Bearer ' . $account['api_key'];
+    for ($hop = 0; $hop <= $maxRedirects; $hop++) {
+        $sameOrigin = urlOrigin($currentUrl) === $baseOrigin;
+        if (!$sameOrigin) {
+            validateRemoteMediaUrl($currentUrl);
+            assertPublicHost((string)(parse_url($currentUrl, PHP_URL_HOST) ?? ''));
+        }
+
+        $fp = fopen($tmp, 'wb');
+        check($fp !== false, '无法写入本地媒体缓存目录');
+        $location = '';
+        $ch = curl_init($currentUrl);
+        $headers = [
+            'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        ];
+        if ($sameOrigin) {
+            if (($account['mode'] ?? '') === 'muse_cookie' && !empty($account['cookie'])) {
+                $headers[] = 'Cookie: ' . $account['cookie'];
+            } elseif (!empty($account['api_key'])) {
+                $headers[] = 'Authorization: Bearer ' . $account['api_key'];
+            }
+        }
+        $opts = [
+            CURLOPT_FILE => $fp,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_TIMEOUT => 240,
+            CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$location): int {
+                if (stripos($line, 'location:') === 0) {
+                    $location = trim(substr($line, 9));
+                }
+                return strlen($line);
+            },
+        ];
+        $proxy = museResolveProxy($account, $currentUrl);
+        if ($proxy !== '') {
+            $opts[CURLOPT_PROXY] = $proxy;
+        }
+        curl_setopt_array($ch, $opts);
+        $ok = curl_exec($ch);
+        $err = curl_error($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $ctype = (string)(curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: '');
+        curl_close($ch);
+        fclose($fp);
+
+        if ($ok && in_array($code, [301, 302, 303, 307, 308], true) && $location !== '' && $hop < $maxRedirects) {
+            $currentUrl = museResolveRedirectUrl($currentUrl, $location);
+            continue;
+        }
+        break;
     }
-    $opts = [
-        CURLOPT_FILE => $fp,
-        CURLOPT_HTTPHEADER => $headers,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_MAXREDIRS => 5,
-        CURLOPT_CONNECTTIMEOUT => 15,
-        CURLOPT_TIMEOUT => 240,
-    ];
-    if (!empty($account['proxy'])) {
-        $opts[CURLOPT_PROXY] = $account['proxy'];
-    }
-    curl_setopt_array($ch, $opts);
-    $ok = curl_exec($ch);
-    $err = curl_error($ch);
-    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-    $ctype = (string)(curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: '');
-    curl_close($ch);
-    fclose($fp);
 
     if (!$ok || $code < 200 || $code >= 300 || !is_file($tmp) || filesize($tmp) === 0) {
         @unlink($tmp);

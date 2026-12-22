@@ -13,19 +13,42 @@ function toast(msg){
   $('#toast').textContent=msg
   timer=setTimeout(()=>$('#toast').textContent='',4500)
 }
+const activeHandlers=new WeakSet()
 function safe(fn){return async e=>{
+  const target=e?.currentTarget
+  if(target instanceof HTMLButtonElement){
+    if(activeHandlers.has(target))return
+    activeHandlers.add(target)
+    target.setAttribute('aria-busy','true')
+  }
   try{await fn(e)}catch(err){
     if($('#auth').open) $('#error').textContent=err.message
     else toast(err.message)
+  }finally{
+    if(target instanceof HTMLButtonElement){
+      activeHandlers.delete(target)
+      target.removeAttribute('aria-busy')
+    }
   }
 }}
 async function api(op,data={}){
-  if(location.protocol==='file:')throw Error('请先运行 start-local.ps1，再访问 http://127.0.0.1:18765')
-  const r=await fetch(apiUrl('api.php'),{method:'POST',headers:{'X-Muse':'1'},credentials:API_BASE?'include':'same-origin',body:JSON.stringify({op,id,version,...data})})
+  if(location.protocol==='file:')throw Error('请通过本地 HTTP 服务访问（如 php -S 127.0.0.1:8080 -t frontend backend/router.php）')
+  const r=await fetch(apiUrl('api.php'),{method:'POST',headers:{'X-Muse':'1','Content-Type':'application/json'},credentials:API_BASE?'include':'same-origin',body:JSON.stringify({op,id,version,...data})})
   if(!r.headers.get('content-type')?.includes('application/json')) throw Error('PHP 服务不可用，请检查启动方式')
   const v=await r.json()
-  if(!r.ok) throw Error(v.error||'请求失败')
+  if(!r.ok){
+    if(v.error==='请登录'){
+      if(state)rememberWorkspace()
+      state=null;clearTimeout(pollTimer)
+      if(!$('#auth').open)$('#auth').showModal()
+    }
+    throw Error(v.error||'请求失败')
+  }
   return v
+}
+function jobExt(j){
+  const m=String(j.local_media||'').match(/\.([a-z0-9]+)$/i)
+  return m?'.'+m[1].toLowerCase():(j.kind==='video'?'.mp4':'.png')
 }
 function el(tag,attrs={},text=''){
   const node=document.createElement(tag)
@@ -60,29 +83,48 @@ function fresh(demo=false){
   $('#shared').checked=false
   $('#title').value=demo?'海岸日记':'未命名工作流'
   if(demo){
-    const t=add('text',44,92,'蓝调时刻，海边灯塔亮起，远处的海浪泛着银光')
-    const i=add('image',380,92,'胶片摄影，柔和颗粒',t)
-    add('video',716,92,'镜头缓慢推近，海浪轻拍礁石',i)
+    const t=add('text',44,92,'蓝调时刻，海边灯塔亮起，远处的海浪泛着银光，胶片摄影，柔和颗粒')
+    const i=add('image',380,92,'',t)
+    const t2=add('text',380,360,'镜头缓慢推近，海浪轻拍礁石')
+    const v=add('video',716,92,'',i)
+    setInputs(find(v),[t2,i])
   }
   draw();fitView()
 }
 const find=nid=>nodes.find(n=>n.id===nid)
+let lineFrame=0
+function scheduleLines(){
+  if(!lineFrame)lineFrame=requestAnimationFrame(()=>{lineFrame=0;lines()})
+}
 function lines(){
+  if(lineFrame){cancelAnimationFrame(lineFrame);lineFrame=0}
   scheduleMap()
   const svg=$('#stage svg')
-  svg.replaceChildren()
+  if(!svg)return
+  const nodeMap=new Map(nodes.map(n=>[n.id,n]))
+  const dims=new Map()
   for(const n of nodes){
+    const c=cardOf(n)
+    if(c)dims.set(n.id,{w:c.offsetWidth,h:c.offsetHeight})
+  }
+  const frag=document.createDocumentFragment()
+  for(const n of nodes){
+    const nd=dims.get(n.id)
+    if(!nd)continue
     for(const source of inputs(n)){
-    const a=find(source)
-    if(!a)continue
-    const p=document.createElementNS(svg.namespaceURI,'path')
-    const signal=signalOf(a)
-    curve(p,a,n.x,portY(n,signal))
-    p.setAttribute('stroke',portColors[signal]||'#888')
-    p.setAttribute('opacity',selected.size&&!selected.has(n.id)&&!selected.has(a.id)?'.1':'.55')
-    svg.append(p)
+      const a=nodeMap.get(source),ad=dims.get(source)
+      if(!a||!ad)continue
+      const p=document.createElementNS(svg.namespaceURI,'path')
+      const signal=signalOf(a)
+      const start=a.x+ad.w,dy=a.y+ad.h/2,y=n.y+nd.h/2+portOffset(n,signal)
+      const d=Math.max(45,Math.abs(start-n.x)*.45)
+      p.setAttribute('d',`M${start} ${dy} C${start+d} ${dy} ${n.x-d} ${y} ${n.x} ${y}`)
+      p.setAttribute('stroke',portColors[signal]||'#888')
+      p.setAttribute('opacity',selected.size&&!selected.has(n.id)&&!selected.has(a.id)?'.1':'.55')
+      frag.append(p)
     }
   }
+  svg.replaceChildren(frag)
 }
 function draw(){
   numberAssets()
@@ -113,13 +155,13 @@ function draw(){
       const ratio=document.createElement('select')
       for(const v of ['16:9','9:16','1:1'])ratio.add(new Option(v,v))
       ratio.value=n.ratio
-      ratio.onchange=()=>{dirty=true;n.ratio=ratio.value}
+      ratio.onchange=()=>{const was=dirty;dirty=true;n.ratio=ratio.value;if(!was)syncTabs()}
       row.append(ratio)
       if(n.kind==='video'){
         const dur=document.createElement('select')
         for(const d of [5,10]) dur.add(new Option(d+'秒',String(d)))
         dur.value=String(n.duration||10)
-        dur.onchange=()=>{dirty=true;n.duration=Number(dur.value)}
+        dur.onchange=()=>{const was=dirty;dirty=true;n.duration=Number(dur.value);if(!was)syncTabs()}
         row.append(dur)
       }
       btn(row,'运行 · '+state.prices[n.kind]+' 分',()=>run(n),'go')
@@ -127,34 +169,45 @@ function draw(){
     btn(h,'×',()=>removeNodes([n.id]))
     if(isModel(n)){
       ta.hidden=true
-      if(n.text){
-        const note=btn(card,'查看原有提示词',()=>{modal('历史节点提示词');side.append(el('pre',{class:'textOutput'},n.text));btn(side,'移除原有提示词',()=>{n.text='';dirty=true;$('#modal').close();draw()})},'sm')
-        note.title=n.text
-      }
     }
     setupMaterial(n,card,ta)
     modelControl(n,card,ta)
     decorate(n,card,ta)
     ta.value=n.text
-    ta.oninput=()=>{dirty=true;n.text=ta.value;if(n.kind==='text'){n.followJob=0;renderOutputs()}}
+    ta.oninput=()=>{const was=dirty;dirty=true;n.text=ta.value;if(!was)syncTabs();if(n.kind==='text'){n.followJob=0;renderOutputs()}}
     setupText(n,card,ta)
   })
   selectNodes([...selected].filter(find));lines();results()
+  if(typeof activeFlow!=='undefined'&&activeFlow&&activeFlow.dirty!==dirty)syncTabs()
 }
 function results(){
   syncFrames();syncTextResults();renderJobs();scheduleMap();renderOutputs()
   for(const n of nodes){
     const f=$('#'+n.id+' footer')
     const j=state?.jobs.find(j=>j.node===n.id)
-    if(!j||!f)continue
-    const key=[j.id,j.state,j.attempts||0,j.error||'',j.account_name||''].join('|')
+    if(!f)continue
+    if(!j){if(f.dataset.key){f.dataset.key='';f.replaceChildren()}continue}
+    const key=[j.id,j.state,j.attempts||0,j.error||'',j.account_name||'',j.local_media||'',j.state==='queued'?(state.worker_alive?'1':'0'):''].join('|')
     if(f.dataset.key===key)continue
     f.dataset.key=key
     f.replaceChildren()
     let summary='任务 '+j.id+' '+(jobStateText[j.state]||j.state)
     if(j.account_name) summary+=' · '+j.account_name
     if(j.attempts>1) summary+=' (第'+j.attempts+'次)'
-    f.append(el('div',{},summary))
+    const head=el('div',{class:'row'})
+    head.append(el('span',{},summary))
+    if(j.state==='queued'){
+      btn(head,'取消排队',async()=>{
+        if(!confirm('取消排队中的任务 #'+j.id+' 并退还 '+j.cost+' 积分？'))return
+        await api('job_cancel',{id:j.id})
+        toast('已取消排队，积分已退还')
+        await refresh()
+      },'sm danger')
+    }
+    f.append(head)
+    if(j.state==='queued'&&state.worker_alive===false){
+      f.append(el('div',{class:'err'},'未检测到 Worker 进程运行，请先启动 php backend/worker.php'))
+    }
     if(j.error){
       f.append(el('div',{class:'err'},j.error))
     }
@@ -166,7 +219,7 @@ function results(){
       m.src=mediaUrl
       m.onerror=()=>toast('媒体读取失败，资源可能已过期')
       f.append(m)
-      const dl=el('a',{href:mediaUrl,download:'muse_'+j.id+(j.kind==='video'?'.mp4':'.png')},'下载源文件')
+      const dl=el('a',{href:mediaUrl,download:'muse_'+j.id+jobExt(j)},'下载源文件')
       f.append(dl)
     }
   }
@@ -264,7 +317,8 @@ $('#library').onclick=safe(async()=>{
     side.append(el('h4',{style:'margin:14px 0 6px'},'待人工核对任务'))
     for(const j of state.review){
       const box=el('div',{class:'rev-item'})
-      box.append(el('div',{},`#${j.id} (${j.kind}) · ${j.cost} 积分`))
+      const meta=`#${j.id} (${j.kind}) · ${j.cost} 积分`+(j.attempts>1?` · 第${j.attempts}次`:'')+(j.remote?` · 上游 ${j.remote}`:'')
+      box.append(el('div',{},meta))
       if(j.error) box.append(el('small',{style:'color:#ff9dad'},j.error))
       const row=el('div',{class:'row'})
       btn(row,'重新入队',async()=>{

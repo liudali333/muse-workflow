@@ -74,7 +74,19 @@ function renderPanel(){
   for(const b of list){
     const row=el('div',{class:'panelRow'+(Number(b.id)===Number(id)?' current':'')})
     btn(row,b.title,()=>openBoard(b)).title=b.title
-    if(!mine){
+    if(mine){
+      btn(row,'删除',async()=>{
+        if(!confirm('确定永久删除私有工作流“'+b.title+'”？'))return
+        await api('delete_board',{id:b.id})
+        for(const t of flowTabs){
+          if(Number(t.id)===Number(b.id)){
+            t.id=0;t.version=0;t.dirty=true;t.jobs=[]
+            if(t===activeFlow){id=0;version=0;dirty=true;state.jobs=[]}
+          }
+        }
+        syncTabs();await refresh();toast('工作流已删除')
+      },'minor danger')
+    }else{
       btn(row,'试用',()=>openBoard(b),'minor')
       if(state.user.admin&&Number(b.mine))btn(row,'下架',async()=>{
         if(!confirm('下架此模板并转为私有工作流？'))return
@@ -101,13 +113,14 @@ function modelForm(m,initial='video'){
   kind.onchange()
   form.append('类型',kind,info,'模型 ID',name,'接口地址',url,'API Key',key,el('small',{},'所有用户可调用该模型。请确认服务商支持上述接口，任务提示词和参考图将发送至该服务。'))
   const submit=el('button',{class:'go',type:'submit'},'保存并启用')
-  form.append(submit);side.append(form)
+  const errBox=el('small',{style:'color:#ff9dad'})
+  form.append(errBox,submit);side.append(form)
   form.onsubmit=async e=>{
-    e.preventDefault();submit.disabled=true
+    e.preventDefault();submit.disabled=true;errBox.textContent=''
     try{
       const modelId=await api('model_save',{id:m?.id||0,kind:kind.value,name:name.value,base_url:url.value,api_key:key.value})
       key.value='';$('#modal').close();await refresh();setDefault(kind.value,Number(modelId));draw();showPanel('models')
-    }catch(err){alert(err.message)}finally{submit.disabled=false}
+    }catch(err){errBox.textContent=err.message}finally{submit.disabled=false}
   }
   if(m)btn(side,m.status==='disabled'?'启用模型':'停用模型',async()=>{
     await api('pool_toggle',{id:m.id,enable:m.status==='disabled'})
@@ -130,8 +143,9 @@ function modelControl(n,card,ta){
 
   select.onchange=()=>{
     if(text)n.generator=true
+    const was=dirty
     n.modelId=Number(select.value);dirty=true
-  
+    if(!was)syncTabs()
   }
 }
 function textResult(parent,j,n){

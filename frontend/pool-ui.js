@@ -138,7 +138,7 @@ async function renderPool(){
 
     const tdOps=document.createElement('td')
     const opRow=el('div',{class:'row'})
-    btn(opRow,'测活',async()=>{
+    if(!a.mode.startsWith('model_'))btn(opRow,'测活',async()=>{
       const r=await api('pool_check',{id:a.id})
       toast(a.name+': '+(r.message||(r.ok?'检测通过':'检测未通过')))
       await renderPool();await refresh()
@@ -165,6 +165,8 @@ async function renderPool(){
     tr.append(tdName,tdStatus,tdCred,tdConc,tdStat,tdErr,tdOps)
     tbody.append(tr)
   }
-  poolBody.append(table)
+  const wrap=el('div',{class:'tableWrap'})
+  wrap.append(table)
+  poolBody.append(wrap)
 }
 

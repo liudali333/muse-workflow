@@ -60,9 +60,27 @@ function graph(array $nodes): array {
         }
         if (isset($n['channel'])) check(is_int($n['channel']) && $n['channel']>=0);
         if ($n['from'] === '') continue;
+        check($n['from'] !== $n['id'], '不能循环连接');
         $src = $map[$n['from']]['kind'] ?? '';
         check($src !== '' && in_array($src,['text','image'],true));
         checkPort($map[$n['from']], $n);
+    }
+    // Reject cycles across inputs and legacy from links before resolving relays.
+    $color = [];
+    $walk = static function(string $nid) use (&$walk, &$color, $map): void {
+        $color[$nid] = 1;
+        $node = $map[$nid];
+        $refs = $node['inputs'] ?? ($node['from'] !== '' ? [$node['from']] : []);
+        foreach ($refs as $ref) {
+            if (!isset($map[$ref])) continue;
+            $st = $color[$ref] ?? 0;
+            check($st !== 1, '不能循环连接');
+            if ($st === 0) $walk($ref);
+        }
+        $color[$nid] = 2;
+    };
+    foreach (array_keys($map) as $nid) {
+        if (($color[$nid] ?? 0) === 0) $walk($nid);
     }
     // Resolve output relays for execution only. The saved workflow retains its wiring.
     foreach ($map as $key=>$n) {
@@ -133,7 +151,10 @@ function promptAssets(array $map, array $text): array {
 
 function plan(array $map, string $id): array {
     $list = [];
+    $visited = [];
     while ($id !== '') {
+        check(!isset($visited[$id]), '不能循环连接');
+        $visited[$id] = true;
         $n = $map[$id] ?? null;
         check($n !== null);
         if ($n['kind'] === 'text' && $list) break;

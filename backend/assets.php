@@ -44,14 +44,19 @@ function uploadAsset(int $uid, string $kind, array $file): array {
     $name = 'asset_'.$token.'.'.$ext;
     $path = localMediaFile($name);
     check(is_writable(dirname($path)),'素材目录不可写，请检查 backend/storage/media 的 PHP 写入权限');
-    db()->beginTransaction();
+    beginWriteTransaction();
     query('SELECT id FROM users WHERE id=?'.forUpdateSql(), $uid)->fetchColumn();
     $limit = (int)(getenv('MUSE_DAILY_UPLOAD_LIMIT') ?: 500);
     check(query("SELECT COUNT(*) FROM jobs WHERE owner=? AND board=0 AND node='asset' AND created_at>=" . agoSql(86400), $uid)->fetchColumn() < $limit, '已达到当日上传上限');
     query("INSERT INTO jobs(owner,board,node,token,kind,prompt,ratio,duration,cost,state,local_media) VALUES(?,0,'asset',?,?,'','1:1',5,0,'done',?)", $uid,$token,$kind,$name);
     $id=(int)db()->lastInsertId();
     check(@move_uploaded_file($tmp,$path),'素材保存失败，请检查媒体目录权限和磁盘空间');
-    db()->commit();
+    try {
+        db()->commit();
+    } catch (Throwable $e) {
+        @unlink($path);
+        throw $e;
+    }
     return ['id'=>$id,'ext'=>$ext];
 }
 

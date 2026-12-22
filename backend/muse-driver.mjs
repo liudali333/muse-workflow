@@ -52,12 +52,21 @@ class CDP {
   constructor(wsUrl) {
     this.ws = new WebSocket(wsUrl)
     this.id = 0
+    this.closed = false
     this.pending = new Map()
     this.listeners = new Map()
+    const rejectAll = err => {
+      this.closed = true
+      for (const { reject } of this.pending.values()) reject(err)
+      this.pending.clear()
+    }
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener('open', resolve)
-      this.ws.addEventListener('error', reject)
+      this.ws.addEventListener('error', () => reject(new Error('CDP 连接失败')))
+      this.ws.addEventListener('close', () => reject(new Error('CDP 连接提前关闭')))
     })
+    this.ws.addEventListener('close', () => rejectAll(new Error('浏览器调试连接已断开')))
+    this.ws.addEventListener('error', () => rejectAll(new Error('浏览器调试连接异常')))
     this.ws.addEventListener('message', ev => {
       const msg = JSON.parse(String(ev.data))
       if (msg.id && this.pending.has(msg.id)) {
@@ -76,6 +85,10 @@ class CDP {
   }
   send(method, params = {}) {
     return new Promise((resolve, reject) => {
+      if (this.closed || this.ws.readyState !== WebSocket.OPEN) {
+        reject(new Error('浏览器调试连接不可用'))
+        return
+      }
       const id = ++this.id
       this.pending.set(id, { resolve, reject })
       this.ws.send(JSON.stringify({ id, method, params }))
@@ -109,26 +122,31 @@ async function launchBrowser(proxy) {
   ]
   if (proxy) args.push(`--proxy-server=${proxy}`)
   const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] })
-  const port = await new Promise((resolve, reject) => {
-    let errBuf = ''
-    const timer = setTimeout(() => reject(new Error('浏览器启动超时')), 15000)
-    proc.stderr.on('data', chunk => {
-      errBuf += chunk.toString()
-      const m = errBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//)
-      if (m) { clearTimeout(timer); resolve(Number(m[1])) }
+  let cdp = null
+  const cleanup = () => {
+    try { cdp?.close() } catch {}
+    try { proc.kill() } catch {}
+    try { fs.rmSync(userDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }) } catch {}
+  }
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let errBuf = ''
+      const timer = setTimeout(() => reject(new Error('浏览器启动超时')), 15000)
+      proc.stderr.on('data', chunk => {
+        errBuf += chunk.toString()
+        const m = errBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//)
+        if (m) { clearTimeout(timer); resolve(Number(m[1])) }
+      })
+      proc.on('exit', code => { clearTimeout(timer); reject(new Error('浏览器提前退出: ' + code)) })
     })
-    proc.on('exit', code => { clearTimeout(timer); reject(new Error('浏览器提前退出: ' + code)) })
-  })
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-  const page = targets.find(t => t.type === 'page') || targets[0]
-  if (!page?.webSocketDebuggerUrl) throw new Error('无法获取浏览器页面调试地址')
-  return {
-    proc,
-    cdp: new CDP(page.webSocketDebuggerUrl),
-    cleanup() {
-      try { proc.kill() } catch {}
-      try { fs.rmSync(userDir, { recursive: true, force: true }) } catch {}
-    },
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
+    const page = targets.find(t => t.type === 'page') || targets[0]
+    if (!page?.webSocketDebuggerUrl) throw new Error('无法获取浏览器页面调试地址')
+    cdp = new CDP(page.webSocketDebuggerUrl)
+    return { proc, cdp, cleanup }
+  } catch (err) {
+    cleanup()
+    throw err
   }
 }
 
@@ -164,7 +182,14 @@ async function run(req) {
     })
 
     await cdp.send('Page.navigate', { url: baseUrl })
-    await sleep(3500)
+    for (let i = 0; i < 20; i++) {
+      await sleep(500)
+      const ready = await cdp.eval(`(() => {
+        if (/login|signin|auth/i.test(location.href)) return true;
+        return document.readyState === 'complete' && !!document.querySelector('textarea, [contenteditable="true"], input[type="text"]');
+      })()`).catch(() => false)
+      if (ready) break
+    }
 
     const authCheck = await cdp.eval(`(async () => {
       const href = location.href;
@@ -189,6 +214,21 @@ async function run(req) {
         await sleep(2000)
       }
     }
+
+    // Snapshot existing page media before submitting so we never capture old gallery or reference images
+    const existingList = await cdp.eval(`(() => {
+      const urls = new Set();
+      for (const v of document.querySelectorAll('video, video source')) {
+        if (v.currentSrc) urls.add(v.currentSrc);
+        if (v.src) urls.add(v.src);
+      }
+      for (const i of document.querySelectorAll('img')) {
+        if (i.src) urls.add(i.src);
+      }
+      return [...urls];
+    })()`).catch(() => [])
+    const existingUrls = new Set(Array.isArray(existingList) ? existingList : [])
+    capturedMedia.length = 0
 
     // Fill prompt & submit
     const fullPrompt = req.kind === 'video'
@@ -218,11 +258,13 @@ async function run(req) {
       throw Object.assign(new Error('未在 Muse 页面找到输入框，页面结构可能已更新'), { kind: 'transient' })
     }
 
-    // Wait for media element or network capture
+    // Wait for newly generated media element or network capture
     let mediaUrl = ''
+    const existingJson = JSON.stringify([...existingUrls])
     while (Date.now() < deadline) {
       await sleep(3000)
       const status = await cdp.eval(`(() => {
+        const seen = new Set(${existingJson});
         const txt = (document.body?.innerText || '').toLowerCase();
         if (txt.includes('rate limit') || txt.includes('too many requests') || txt.includes('quota exceeded')) {
           return { err: 'rate_limit', msg: 'Muse 账号触发频率或额度限制' };
@@ -231,13 +273,17 @@ async function run(req) {
           return { err: 'fatal', msg: '提示词触发 Muse 内容安全限制' };
         }
         if (${JSON.stringify(req.kind)} === 'video') {
-          const v = [...document.querySelectorAll('video, video source')].map(e => e.currentSrc || e.src).filter(Boolean).pop();
+          const v = [...document.querySelectorAll('video, video source')]
+            .map(e => e.currentSrc || e.src)
+            .filter(u => u && !seen.has(u))
+            .pop();
           if (v) return { url: v };
           // Try clicking lazy video cover card if present
           const cover = document.querySelector('[data-media-type="video"], .video-card, [aria-label*="Play"]');
           if (cover) cover.click();
         } else {
-          const imgs = [...document.querySelectorAll('img')].filter(i => i.naturalWidth >= 512 && i.src && !i.src.startsWith('data:image/svg'));
+          const imgs = [...document.querySelectorAll('img')]
+            .filter(i => i.naturalWidth >= 512 && i.src && !i.src.startsWith('data:image/svg') && !seen.has(i.src));
           if (imgs.length) return { url: imgs[imgs.length - 1].src };
         }
         return {};
@@ -247,20 +293,25 @@ async function run(req) {
         throw Object.assign(new Error(status.msg), { kind: status.err })
       }
       if (status?.url) { mediaUrl = status.url; break }
-      if (capturedMedia.length) { mediaUrl = capturedMedia[capturedMedia.length - 1]; break }
+      const freshNet = [...capturedMedia].reverse().find(u => u && !existingUrls.has(u))
+      if (freshNet) { mediaUrl = freshNet; break }
     }
 
     if (!mediaUrl) {
       throw Object.assign(new Error('等待 Muse 生成媒体超时'), { kind: 'transient' })
     }
 
-    // Download media from inside authenticated browser context if blob: or protected URL
+    // Download media from inside authenticated browser context if blob:/data: or moderate-sized asset
     let savedPath = ''
     if (req.output_path) {
       const b64 = await cdp.eval(`(async () => {
         const r = await fetch(${JSON.stringify(mediaUrl)}, { credentials: 'include' });
         if (!r.ok) return null;
+        const len = Number(r.headers.get('content-length') || 0);
+        const isHttp = /^https?:/i.test(${JSON.stringify(mediaUrl)});
+        if (isHttp && len > 25 * 1024 * 1024) return null;
         const buf = await r.arrayBuffer();
+        if (isHttp && buf.byteLength > 25 * 1024 * 1024) return null;
         const bytes = new Uint8Array(buf);
         let bin = '';
         for (let i = 0; i < bytes.length; i += 8192) {

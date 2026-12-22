@@ -6,4 +6,6 @@ return [
     'db_user' => 'muse',
     'db_pass' => '',
     'muse_max_workers' => 2,
+    // 全局出站代理（可选，单账号留空时自动生效），如 'http://127.0.0.1:7890'
+    'muse_proxy' => '',
 ];

@@ -23,7 +23,7 @@ function saveOnlineModel(array $p): int {
     $key = trim((string)($p['api_key'] ?? ''));
     check(strlen($key) <= 255 && !preg_match('/[[:cntrl:]]/', $key), '密钥格式不正确');
     $id = (int)($p['id'] ?? 0);
-    db()->beginTransaction();
+    beginWriteTransaction();
     if ($id) {
         $old = query('SELECT * FROM muse_accounts WHERE id=?' . forUpdateSql(), $id)->fetch();
         check($old && $old['mode'] === 'model_'.$kind && $old['name'] === $name, '修改模型 ID 请新增模型');
@@ -46,11 +46,7 @@ function checkRoutes(array $steps): void {
         if ($id) {
             check((bool)query("SELECT id FROM muse_accounts WHERE id=? AND mode=? AND status='active'" . forUpdateSql(), $id, 'model_'.$step['kind'])->fetchColumn(), '所选模型不可用，请重新选择');
         } else {
-            if ($step['kind'] === 'text') {
-                check((bool)query("SELECT id FROM muse_accounts WHERE mode='muse_api' AND status='active' LIMIT 1")->fetchColumn(), 'Muse 本地文字需要支持聊天接口的 HTTP API 账号，或选择第三方模型');
-                continue;
-            }
-            check(query("SELECT id FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api') AND status IN ('active','cooldown') LIMIT 1")->fetchColumn(), '默认号池不可用，请选择在线模型');
+            check((bool)query("SELECT id FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api') AND status IN ('active','cooldown') LIMIT 1")->fetchColumn(), '默认号池不可用，请选择在线模型');
         }
     }
 }
