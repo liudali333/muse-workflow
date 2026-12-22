@@ -1,0 +1,72 @@
+{
+  "title": "海岸日记",
+  "nodes": [
+    {
+      "id": "na",
+      "kind": "text",
+      "x": 0,
+      "y": 30,
+      "title": "场景描述",
+      "text": "蓝调时刻，海边的白色灯塔亮起暖黄灯光，浪花拍打着礁石。天空还有一抹橙色余晖。",
+      "inputs": [],
+      "ratio": "16:9",
+      "duration": 5,
+      "from": ""
+    },
+    {
+      "id": "nb",
+      "kind": "image",
+      "x": 367,
+      "y": 95,
+      "title": "灯塔 · 关键帧",
+      "text": "",
+      "inputs": [
+        "na"
+      ],
+      "ratio": "16:9",
+      "duration": 5,
+      "from": "na"
+    },
+    {
+      "id": "nc",
+      "kind": "text",
+      "x": 0,
+      "y": 410,
+      "title": "镜头设计",
+      "text": "沿着海面缓慢推进，海鸥掠过镜头，灯塔的光束划过远处的云层。",
+      "inputs": [],
+      "ratio": "16:9",
+      "duration": 5,
+      "from": ""
+    },
+    {
+      "id": "nd",
+      "kind": "video",
+      "x": 743,
+      "y": 375,
+      "title": "海岸 · 动态镜头",
+      "text": "",
+      "inputs": [
+        "nc",
+        "nb"
+      ],
+      "ratio": "16:9",
+      "duration": 5,
+      "from": "nb"
+    },
+    {
+      "id": "ne",
+      "kind": "output",
+      "x": 743,
+      "y": 10,
+      "title": "关键帧预览",
+      "text": "",
+      "inputs": [
+        "nb"
+      ],
+      "ratio": "16:9",
+      "duration": 5,
+      "from": ""
+    }
+  ]
+}

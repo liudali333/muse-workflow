@@ -1,45 +1,130 @@
 # Muse Workflow
 
-自托管的多模态节点工作流编辑器。前端使用原生 JavaScript，后端使用 PHP 和 SQLite 或 MySQL，无需构建前端。
+把一段文字变成关键帧，再把关键帧接到视频模型。Muse Workflow 将提示词、模型、素材和生成结果放在同一张画布上，支持自己部署，也提供独立的管理后台。
 
-> 源码公开，采用 [MIT + NO CLAUDE](LICENSE)（LicenseRef-MITNC-1.0）。本项目对 Anthropic 等被排除方设有限制，不属于标准 MIT 或 OSI 开源许可。#DeClaude
+[本地启动](#本地启动) · [导入示例](#海岸日记) · [管理后台](#管理后台) · [部署](#部署) · [常见问题](#常见问题) · [许可](#许可)
 
-## 功能
+![海岸日记工作流，左侧是个人工作流库，中央是五个相连的节点，右侧是节点地图和任务预览](docs/screenshots/workspace.png)
 
-- 在画布上双击添加节点，按颜色连线，使用节点地图定位。多个工作流可并排打开，拖动标签可以排序。
-- 上传图片、音频、视频，编写文本，连接文字、图片和视频模型，预览结果或提取视频尾帧。
-- 个人工作流和共享模板分开管理。刷新可在同一浏览器标签页内恢复草稿，跨设备使用前请先保存。
-- 查看任务进度和输出。管理端支持用户积分、微信订单、发件邮箱、模型与账号管理。
+> 截图由本项目在本地浏览器中渲染。灯塔插画为演示素材，账号、余额、订单和任务状态均为模拟数据。
 
-## 本地运行
+**原生 JavaScript · PHP · SQLite / MySQL**　前端无需打包。单机体验可以先用 SQLite，不必先配置发件邮箱、支付或生成服务。
 
-建议 PHP 8.2+，启用 PDO SQLite、mbstring、fileinfo、curl 和 OpenSSL。使用 MySQL 时启用 pdo_mysql。需要浏览器驱动的可选功能还依赖 Node.js 22+ 与 Chrome 或 Edge。
+## 本地启动
 
-在全新克隆的项目根目录执行。以下示例使用 PowerShell。
+准备 PHP 8.2 或更新版本，启用 PDO SQLite、mbstring、fileinfo、curl 和 OpenSSL。可通过 `php -m` 检查扩展。
 
-```powershell
-Copy-Item backend/config.example.php backend/config.php
+```sh
+git clone https://github.com/liudali333/muse-workflow.git
+cd muse-workflow
+```
+
+第一次运行时复制配置，保留已有的 `backend/config.php`。
+
+| 环境 | 命令 |
+| --- | --- |
+| Windows PowerShell | `Copy-Item backend/config.example.php backend/config.php` |
+| Linux / macOS | `cp backend/config.example.php backend/config.php` |
+
+```sh
 php backend/local.php
 php -S 127.0.0.1:8080 -t frontend backend/router.php
 ```
 
-Linux 或 macOS 首行使用 `cp backend/config.example.php backend/config.php`。已有配置请保留。首次初始化会在终端显示普通账号 studio 和管理员 manager 的随机密码，请妥善保管。再次运行不会重置已有账号。local.php 仅用于本地 SQLite。
+初始化命令只在创建账号时显示随机密码。请记下终端输出，重复执行不会重置密码。
 
-打开 [创作工作区](http://127.0.0.1:8080/) 或 [管理后台](http://127.0.0.1:8080/admin/)。先用 manager 登录，按需配置发件邮箱与可用的模型服务。注册依赖 SMTP，编辑和保存工作流不需要配置外部模型。
+| 本地入口 | 演示账号 | 先试什么 |
+| --- | --- | --- |
+| [创作工作区](http://127.0.0.1:8080/) | `studio` | 导入下方示例，修改文本并保存 |
+| [管理后台](http://127.0.0.1:8080/admin/) | `manager` | 查看用户、模型服务和任务状态 |
 
-生成任务还需要在同一目录另开终端，使用相同的数据库配置启动常驻进程。PHP CLI 需允许 proc_open。
+**要实际生成图片或视频**，先配置有权使用的模型服务，再从项目根目录打开第二个终端，运行下列常驻进程。PHP CLI 需允许 `proc_open`，并与网站读取同一数据库。
 
 ```sh
 php backend/worker.php
 ```
 
+## 海岸日记
+
+[查看示例 JSON](examples/coast.json) · [打开原始文件](https://raw.githubusercontent.com/liudali333/muse-workflow/main/examples/coast.json)
+
+点击顶部 **导入工作流**，选择仓库中的 `examples/coast.json`。导入会新建一个标签，点击 **保存** 后才会写入个人工作流库。示例只包含节点、文字和连线，不包含已经生成的图片、视频或任务。
+
+```mermaid
+flowchart LR
+    A["① 场景描述"] --> B["② 灯塔 · 关键帧"]
+    B --> E["⑤ 关键帧预览"]
+    B --> D["④ 海岸 · 动态镜头"]
+    C["③ 镜头设计"] --> D
+```
+
+1. **先定画面。** 在 ① 描述灯塔、海浪与光线，在 ② 选择生图模型和画幅。点击运行，核对预计积分后再提交。
+2. **再定镜头。** 从 ⑤ 查看图片。在 ③ 描述镜头推进速度、海鸥和灯光的运动。④ 同时接收关键帧与镜头说明，运行前可检查是否复用了之前的图片。
+3. **接下一镜。** 在右侧任务列表预览视频。需要续拍时，将视频输出连接到「提取尾帧」，把提取的图片用作下一镜的参考。
+
+### 画布操作
+
+| 目的 | 操作 |
+| --- | --- |
+| 添加与删除 | 双击画布空白处选择节点。选中节点按 Delete，或右键删除。单个工作流最多 40 个节点。 |
+| 连接与定位 | 拖动同色端口连线。点击右上角节点地图跳转，或使用「适配」查看全图。 |
+| 修改提示词 | 将文本接入文字模型，再连到另一个文本节点。可在继续生图前修改生成的文字。 |
+| 引用素材 | 将加载节点接到文本节点，用 `@图片1`、`@视频1`、`@音频1` 引用。当前视频与音频引用仅作为文字标记，不会直接发送媒体文件。 |
+| 管理多个工作流 | 拖动标签排序，点击 × 关闭。刷新会恢复同一浏览器标签页内的草稿，关页或换设备前请保存。 |
+| 分享和复用 | 个人工作流默认私有。管理员可以发布模板，试用后可另存为自己的工作流。导出 JSON 不打包本地素材。 |
+
+## 管理后台
+
+运营概览显示用户数量、微信实收、可用账号和任务状态。点击统计卡片可进入对应列表。
+
+![管理后台运营概览，包含用户、实收、账号可用性、进行中任务和最近到账记录](docs/screenshots/dashboard.png)
+
+### 用户与积分
+
+按用户名或 ID 查找用户，从同一行进入订单或调整记录。人工充值与扣减会留下操作记录，微信实收单独统计。提交前请核对用户、调整原因和变动后的余额。
+
+![用户与充值页面，展示用户角色、积分余额和逐行操作入口](docs/screenshots/users.png)
+
+| 页面 | 用途 |
+| --- | --- |
+| 微信订单 / 积分调整记录 | 分别核对支付到账和人工加减积分 |
+| Muse 账号池 | 查看服务可用性、并发占用、最近错误，按需启用或停用 |
+| 生成任务 | 查看排队、执行、已完成与待核对任务。对结果不确定的任务先核对上游，再决定重试或退分 |
+| 发件邮箱 | 设置 SMTP 发件地址、加密方式和授权码。保存后先发送测试邮件，再开放注册 |
+
+在线文字、图片和视频模型在**创作工作区 → 模型列表**中配置。管理员可添加在线服务，用户可按类型选择默认模型。修改默认值不改变已有节点的选择。
+
+## 项目结构
+
+| 路径 | 职责 |
+| --- | --- |
+| [frontend/](frontend/) | 工作区、素材预览、端口连线、标签状态和任务列表 |
+| [frontend/admin/](frontend/admin/) | 管理后台页面与交互 |
+| [backend/api.php](backend/api.php) · [graph.php](backend/graph.php) | 登录与权限、工作流读写、节点校验和执行计划 |
+| [backend/worker.php](backend/worker.php) · [pool.php](backend/pool.php) | 队列调度、并发管理、任务轮询和异常处理 |
+| [backend/assets.php](backend/assets.php) · [models.php](backend/models.php) | 素材上传与模型配置 |
+| [backend/mail.php](backend/mail.php) · [pay.php](backend/pay.php) · [notify.php](backend/notify.php) | 邮件验证码、支付订单和回调 |
+| [backend/schema.sql](backend/schema.sql) · [config.example.php](backend/config.example.php) | MySQL 初始表结构和本地配置示例 |
+
 ## 部署
+
+部分浏览器驱动功能还需要 Node.js 22+ 和 Chrome 或 Edge。PHP 自带服务器仅用于本地开发。
 
 1. 只公开 frontend 目录。将同源的 /api.php 和 /notify.php 交给 backend/index.php 处理，保留原始请求 URI、查询参数和请求体。不要把项目根目录或 backend 作为静态站点目录。
 2. 使用空 MySQL 数据库时先导入 backend/schema.sql。通过 backend/config.php 或 DB_DSN、DB_USER、DB_PASS 配置数据库。配置发件邮箱、积分记录时可能需要建表权限。升级前请备份数据库。
 3. 新 MySQL 实例可先在受限环境中配置 SMTP 并注册自己的账号，再由数据库管理员核对用户 ID 和邮箱，设置该行 users.admin 为 1。不要在公网运行演示初始化脚本。
 4. 启用 HTTPS，限制后台访问，确保 PHP 与 worker 能写入 backend/storage/media。用进程管理器运行一个 worker 协调进程。按需设置 MUSE_MAX_WORKERS 和 MUSE_DAILY_UPLOAD_LIMIT。
 5. 微信支付为可选功能，配置 WX_APPID、WX_MCHID、WX_NOTIFY、WX_SERIAL、WX_PRIVATE_FILE、WX_PUBLIC_FILE、WX_PUBLIC_ID 和 WX_V3_KEY。证书、私钥和授权码不要提交到 Git。
+
+## 常见问题
+
+| 现象 | 先检查 |
+| --- | --- |
+| 本地登录提示账号错误 | 使用初始化时终端打印的密码，确认网站和 CLI 指向同一份 SQLite 文件。 |
+| 任务一直排队 | 查看 worker 是否运行、数据库连接是否一致、模型是否可用以及账号池是否还有并发额度。 |
+| 上传失败 | 图片上限 16 MB，音视频上限 100 MB。检查反向代理的请求大小限制、PHP 的 `upload_max_filesize` 和 `post_max_size`，以及媒体目录写入权限。 |
+| 收不到验证码 | 在后台先发送测试邮件。检查 SMTP 账号、授权码、加密方式和出站端口。验证码有效期 10 分钟。 |
+| 导入后找不到素材 | 导出文件仅保存工作流结构。请重新加载本地文件，并核对目标环境中的模型选择。 |
 
 ## 安全与测试
 
