@@ -1,0 +1,296 @@
+'use strict'
+const $=s=>document.querySelector(s), stage=$('#stage'), side=$('aside'), poolBody=$('#poolBody')
+const API_BASE=(window.MUSE_API_BASE||'').replace(/\/+$/,'')
+const apiUrl=path=>API_BASE?`${API_BASE}/${path.replace(/^\/+/,'')}`:path
+const labels={text:'文本',image:'图片',video:'视频',audio:'配音',timeline:'时间线',loadImage:'加载图片',loadAudio:'加载音频',loadVideo:'加载视频',output:'输出素材',tailFrame:'提取尾帧',subject:'角色'}
+const statusText={active:'活跃',cooldown:'冷却中',invalid:'已失效',disabled:'已停用'}
+const jobStateText={queued:'排队中',running:'生成中',poll:'渲染中',failed:'失败，积分已退',review:'待人工核对',done:'已完成'}
+let nodes=[],id=0,version=0,state,link='',timer,busy=false,dirty=false,stamp=0
+let poolTab='list', editingAcc=null
+
+function toast(msg){
+  clearTimeout(timer)
+  $('#toast').textContent=msg
+  timer=setTimeout(()=>$('#toast').textContent='',4500)
+}
+function safe(fn){return async e=>{
+  try{await fn(e)}catch(err){
+    if($('#auth').open) $('#error').textContent=err.message
+    else toast(err.message)
+  }
+}}
+async function api(op,data={}){
+  if(location.protocol==='file:')throw Error('请先运行 start-local.ps1，再访问 http://127.0.0.1:18765')
+  const r=await fetch(apiUrl('api.php'),{method:'POST',headers:{'X-Muse':'1'},credentials:API_BASE?'include':'same-origin',body:JSON.stringify({op,id,version,...data})})
+  if(!r.headers.get('content-type')?.includes('application/json')) throw Error('PHP 服务不可用，请检查启动方式')
+  const v=await r.json()
+  if(!r.ok) throw Error(v.error||'请求失败')
+  return v
+}
+function el(tag,attrs={},text=''){
+  const node=document.createElement(tag)
+  for(const [k,v] of Object.entries(attrs)){
+    if(k==='class') node.className=v
+    else if(k.startsWith('on') && typeof v==='function') node[k]=v
+    else node.setAttribute(k,v)
+  }
+  if(text) node.textContent=text
+  return node
+}
+function btn(parent,text,fn,cls=''){
+  const b=document.createElement('button')
+  b.textContent=text
+  if(cls) b.className=cls
+  b.onclick=safe(fn)
+  parent.append(b)
+  return b
+}
+function modal(title){
+  side.replaceChildren()
+  $('#heading').textContent=title
+  $('#modal').showModal()
+}
+function add(kind,x,y,text='',from=''){
+  const n={id:'n'+crypto.randomUUID().replaceAll('-',''),kind,x,y,text,from,ratio:'16:9',duration:10}
+  nodes.push(n)
+  return n.id
+}
+function fresh(demo=false){
+  stamp++;state.jobs=[];nodes=[];id=version=0;dirty=false
+  $('#shared').checked=false
+  $('#title').value=demo?'海岸日记':'未命名工作流'
+  if(demo){
+    const t=add('text',44,92,'蓝调时刻，海边灯塔亮起，远处的海浪泛着银光')
+    const i=add('image',380,92,'胶片摄影，柔和颗粒',t)
+    add('video',716,92,'镜头缓慢推近，海浪轻拍礁石',i)
+  }
+  draw();fitView()
+}
+const find=nid=>nodes.find(n=>n.id===nid)
+function lines(){
+  scheduleMap()
+  const svg=$('#stage svg')
+  svg.replaceChildren()
+  for(const n of nodes){
+    for(const source of inputs(n)){
+    const a=find(source)
+    if(!a)continue
+    const p=document.createElementNS(svg.namespaceURI,'path')
+    const signal=signalOf(a)
+    curve(p,a,n.x,portY(n,signal))
+    p.setAttribute('stroke',portColors[signal]||'#888')
+    p.setAttribute('opacity',selected.size&&!selected.has(n.id)&&!selected.has(a.id)?'.1':'.55')
+    svg.append(p)
+    }
+  }
+}
+function draw(){
+  numberAssets()
+  link='';highlightPorts()
+  cards.disconnect()
+  stage.innerHTML='<svg width="3400" height="3500" fill="none" stroke="#6cb8dc" stroke-width="2"></svg>'
+  nodes.forEach((n,index)=>{
+    if(!n.duration) n.duration=10
+    const card=document.createElement('article')
+    stage.append(card)
+    card.id=n.id
+    card.dataset.type=n.kind
+    card.ondblclick=e=>{if(e.target.closest('section')&&!e.target.closest('button'))focusNode(n)}
+    if(n.w)card.style.width=n.w+'px'
+    cards.observe(card)
+    card.onpointerdown=e=>{if(!selected.has(n.id)&&!e.shiftKey)selectNodes([n.id])}
+    card.innerHTML='<section><b></b></section><textarea rows="4" placeholder="输入提示词"></textarea><div class="row"></div><footer></footer>'
+    const h=card.querySelector('section'),ta=card.querySelector('textarea')
+    place(n)
+    const title=h.querySelector('b')
+    title.textContent=nodeTitle(n)
+    title.prepend(el('span',{class:'serial'},'#'+(index+1)))
+    card.oncontextmenu=e=>nodeContext(e,n)
+    h.onpointerdown=e=>moveNodes(e,n)
+    renderPorts(h,n)
+    if(n.kind==='image'||n.kind==='video'){
+      const row=card.querySelector('div')
+      const ratio=document.createElement('select')
+      for(const v of ['16:9','9:16','1:1'])ratio.add(new Option(v,v))
+      ratio.value=n.ratio
+      ratio.onchange=()=>{dirty=true;n.ratio=ratio.value}
+      row.append(ratio)
+      if(n.kind==='video'){
+        const dur=document.createElement('select')
+        for(const d of [5,10]) dur.add(new Option(d+'秒',String(d)))
+        dur.value=String(n.duration||10)
+        dur.onchange=()=>{dirty=true;n.duration=Number(dur.value)}
+        row.append(dur)
+      }
+      btn(row,'运行 · '+state.prices[n.kind]+' 分',()=>run(n),'go')
+    }
+    btn(h,'×',()=>removeNodes([n.id]))
+    if(isModel(n)){
+      ta.hidden=true
+      if(n.text){
+        const note=btn(card,'查看原有提示词',()=>{modal('历史节点提示词');side.append(el('pre',{class:'textOutput'},n.text));btn(side,'移除原有提示词',()=>{n.text='';dirty=true;$('#modal').close();draw()})},'sm')
+        note.title=n.text
+      }
+    }
+    setupMaterial(n,card,ta)
+    modelControl(n,card,ta)
+    decorate(n,card,ta)
+    ta.value=n.text
+    ta.oninput=()=>{dirty=true;n.text=ta.value;if(n.kind==='text'){n.followJob=0;renderOutputs()}}
+    setupText(n,card,ta)
+  })
+  selectNodes([...selected].filter(find));lines();results()
+}
+function results(){
+  syncFrames();syncTextResults();renderJobs();scheduleMap();renderOutputs()
+  for(const n of nodes){
+    const f=$('#'+n.id+' footer')
+    const j=state?.jobs.find(j=>j.node===n.id)
+    if(!j||!f)continue
+    const key=[j.id,j.state,j.attempts||0,j.error||'',j.account_name||''].join('|')
+    if(f.dataset.key===key)continue
+    f.dataset.key=key
+    f.replaceChildren()
+    let summary='任务 '+j.id+' '+(jobStateText[j.state]||j.state)
+    if(j.account_name) summary+=' · '+j.account_name
+    if(j.attempts>1) summary+=' (第'+j.attempts+'次)'
+    f.append(el('div',{},summary))
+    if(j.error){
+      f.append(el('div',{class:'err'},j.error))
+    }
+    if(j.state==='done'&&j.kind==='text'){textResult(f,j,n);continue}
+    if(j.state==='done'){
+      const mediaUrl=apiUrl('api.php?media='+j.id)
+      const m=document.createElement(j.kind==='image'?'img':'video')
+      if(j.kind==='video'){m.controls=true;m.preload='metadata'}
+      m.src=mediaUrl
+      m.onerror=()=>toast('媒体读取失败，资源可能已过期')
+      f.append(m)
+      const dl=el('a',{href:mediaUrl,download:'muse_'+j.id+(j.kind==='video'?'.mp4':'.png')},'下载源文件')
+      f.append(dl)
+    }
+  }
+}
+let pollTimer, failures=0, polling=false, fullRefreshes=0
+function schedulePoll(){
+  clearTimeout(pollTimer)
+  if(document.hidden || !state || polling)return
+  const active=state.jobs.some(j=>['queued','running','poll'].includes(j.state))
+  const delay=failures ? Math.min(60000,3000*2**failures) : active ? 3000 : 30000
+  pollTimer=setTimeout(pollState,delay)
+}
+async function pollState(){
+  if(fullRefreshes)return schedulePoll()
+  if(document.hidden || polling || !state)return
+  polling=true
+  try{await refresh(true);failures=0}
+  catch(err){if(!failures)toast(err.message);failures=Math.min(5,failures+1)}
+  finally{polling=false;schedulePoll()}
+}
+async function refresh(compact=false){
+  const s=++stamp,requestBoard=id
+  if(!compact)fullRefreshes++
+  let v
+  try{v=await api('state',{compact})}
+  finally{if(!compact)fullRefreshes--}
+  if(s!==stamp||requestBoard!==id)return
+  if(workspaceOwner&&v&&v.user.name!==workspaceOwner){
+    rememberWorkspace();exitingFlow=true;location.reload();return
+  }
+  if(!v&&state)rememberWorkspace()
+  if(compact && v && state){v.models=state.models;v.boards=state.boards;v.review=state.review}
+  state=v
+  if(!v){if(!$('#auth').open)$('#auth').showModal();return}
+  $('#library').hidden=!v.user.admin||!v.review?.length
+  $('#admin').hidden=!v.user.admin
+  if(!compact)renderPanel()
+  $('#adminLink').hidden=!v.user.admin
+  $('#poolBtn').hidden=!v.user.admin
+  if(v.user.admin && v.pool_stats){
+    $('#poolBtn').textContent=`号池管理 (${v.pool_stats.active}/${v.pool_stats.total})`
+  }
+  $('#account').textContent=v.user.name+' · '+v.user.balance+' 积分'
+  results()
+  schedulePoll()
+}
+let savingFlow=false
+async function save(copy=false){
+  if(savingFlow)throw Error("正在保存")
+  savingFlow=true
+  try{
+  if(nodes.length)nodes[0].view={z,panX,panY}
+  const payload={title:$('#title').value,nodes,shared:false,id:copy?0:id}
+  const saved=await api('save',payload)
+  if(id!==saved.id)state.jobs=[]
+  id=saved.id;version=saved.version;dirty=false
+  $('#shared').checked=payload.shared
+  syncTabs();await refresh()
+  }finally{savingFlow=false}
+}
+async function run(n){
+  if(busy)return
+  busy=true
+  try{
+    await save()
+    if(dirty)throw Error('文本结果刚刚更新，请核对后重新运行')
+    const q=await api('quote',{node:n.id})
+    const tip=(q.reused_image?'（已复用上游历史图片）':'')+(q.with_image?'\n本次会把引用的图片发送给所选模型。':'')
+    const refs=q.mentions?.length?'\n'+q.mentions.join('、')+' 仅作为文字标记，不发送音视频文件。':''
+    if(!confirm('执行已保存的工作流，共扣 '+q.cost+' 积分。'+tip+refs+'\n继续？'))return
+    await api('run',{node:n.id,token:crypto.randomUUID(),cost:q.cost})
+    toast('任务已入队，号池正在调度执行')
+    await refresh()
+  }finally{busy=false}
+}
+
+$('#poolBtn').onclick=safe(async()=>{
+  poolTab='list';editingAcc=null
+  $('#poolModal').showModal()
+  await renderPool()
+})
+$('#poolClose').onclick=()=>$('#poolModal').close()
+$('#poolRefresh').onclick=safe(()=>renderPool())
+$('#poolCheckAll').onclick=safe(async()=>{
+  toast('正在批量测活/保活，请稍候…')
+  const r=await api('pool_check_all')
+  toast(`测活完成：共 ${r.checked} 个，有效 ${r.ok}，异常 ${r.failed}`)
+  await renderPool();await refresh()
+})
+
+$('#library').onclick=safe(async()=>{
+  await refresh()
+  modal('待核对任务')
+  if(state.review?.length){
+    side.append(el('h4',{style:'margin:14px 0 6px'},'待人工核对任务'))
+    for(const j of state.review){
+      const box=el('div',{class:'rev-item'})
+      box.append(el('div',{},`#${j.id} (${j.kind}) · ${j.cost} 积分`))
+      if(j.error) box.append(el('small',{style:'color:#ff9dad'},j.error))
+      const row=el('div',{class:'row'})
+      btn(row,'重新入队',async()=>{
+        await api('job_retry',{id:j.id})
+        toast('任务 #'+j.id+' 已重新入队')
+        $('#modal').close();await refresh()
+      },'sm go')
+      btn(row,'确认退款',async()=>{
+        if(confirm('确认退还 '+j.cost+' 积分？')){await api('refund',{id:j.id});$('#modal').close();await refresh()}
+      },'sm danger')
+      box.append(row)
+      side.append(box)
+    }
+  }
+})
+$('#pay').onclick=()=>{
+  modal('微信扫码充值')
+  for(const yuan of [10,50,100])btn(side,yuan+' 元 · '+yuan*10+' 积分',async()=>{
+    const url=await api('pay',{yuan})
+    side.textContent='微信扫一扫支付 '+yuan+' 元，到账后余额自动更新'
+    const q=document.createElement('div');q.id='qr';side.append(q)
+    new QRCode(q,{text:url,width:190,height:190})
+  })
+}
+$('#close').onclick=()=>$('#modal').close()
+$('#save').onclick=safe(async()=>{await save();toast('已保存')})
+$('#exit').onclick=safe(async()=>{guardFlow();if(unsavedFlows()&&!confirm('退出将丢失所有标签中未保存的修改，确定退出？'))return;await api('logout');clearWorkspace();location.reload()})
+$('#auth').oncancel=e=>e.preventDefault()
+$('#title').oninput=$('#shared').onchange=()=>{dirty=true;syncTabs()}

@@ -1,0 +1,325 @@
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/core.php';
+require __DIR__ . '/mail.php';
+require __DIR__ . '/graph.php';
+require __DIR__ . '/models.php';
+require __DIR__ . '/assets.php';
+require __DIR__ . '/pay.php';
+require __DIR__ . '/pool.php';
+require __DIR__ . '/muse_client.php';
+
+if (isSqlite()) {
+    ensureSqliteSchema();
+}
+
+session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax', 'use_strict_mode' => true]);
+header('X-Content-Type-Options: nosniff');
+
+function serveFileWithRange(string $filePath): void {
+    check(is_file($filePath) && is_readable($filePath), '媒体文件不可用');
+    $size = filesize($filePath);
+    check($size !== false && $size > 0, '媒体文件为空');
+    $mime = mimeFromExt($filePath);
+    header('Content-Type: ' . $mime);
+    header('Accept-Ranges: bytes');
+    header('Cache-Control: private, max-age=86400');
+
+    $start = 0;
+    $end = $size - 1;
+    $status = 200;
+
+    if (!empty($_SERVER['HTTP_RANGE']) && preg_match('/^bytes=(\d*)-(\d*)$/', trim($_SERVER['HTTP_RANGE']), $m)) {
+        if ($m[1] !== '') $start = (int)$m[1];
+        if ($m[2] !== '') $end = min($end, (int)$m[2]);
+        if ($m[1] === '' && $m[2] !== '') {
+            $suffix = (int)$m[2];
+            $start = max(0, $size - $suffix);
+            $end = $size - 1;
+        }
+        if ($start > $end || $start >= $size) {
+            http_response_code(416);
+            header("Content-Range: bytes */$size");
+            exit;
+        }
+        $status = 206;
+    }
+
+    $length = $end - $start + 1;
+    http_response_code($status);
+    if ($status === 206) {
+        header("Content-Range: bytes $start-$end/$size");
+    }
+    header('Content-Length: ' . $length);
+
+    $fp = fopen($filePath, 'rb');
+    check($fp !== false, '无法打开媒体文件');
+    if ($start > 0) fseek($fp, $start);
+    $remaining = $length;
+    while ($remaining > 0 && !feof($fp) && !connection_aborted()) {
+        $chunk = fread($fp, min(65536, $remaining));
+        if ($chunk === false || $chunk === '') break;
+        echo $chunk;
+        $remaining -= strlen($chunk);
+        if (ob_get_level() > 0) ob_flush();
+        flush();
+    }
+    fclose($fp);
+    exit;
+}
+
+function findReusableImageJob(int $uid, int $boardId, array $step): ?int {
+    if (!empty($step['assetSource'])) return null;
+    $route = (int)($step['modelId'] ?? 0);
+    $filter = $route ? "account_id=$route" : "NOT EXISTS (SELECT 1 FROM muse_accounts m WHERE m.id=jobs.account_id AND m.mode='model_image')";
+    $sql = "SELECT id FROM jobs WHERE $filter AND owner=? AND board=? AND node=? AND state='done' AND kind='image' AND "
+        . binaryEq('prompt') . ' AND ratio=? ORDER BY id DESC LIMIT 1';
+    $found = query($sql, $uid, $boardId, $step['id'], $step['prompt'], $step['ratio'])->fetchColumn();
+    return $found ? (int)$found : null;
+}
+
+function api(array $p): mixed {
+    $op = (string)($p['op'] ?? '');
+    if ($op === 'state' && empty($_SESSION['uid'])) return null;
+    if ($op === 'logout') return session_destroy();
+
+    if ($op==='send_code') return sendSignupCode(emailAddress((string)($p['name']??'')));
+    if (in_array($op, ['login', 'register', 'admin_login'], true)) {
+        $name = trim((string)($p['name'] ?? ''));
+        $pw = (string)($p['password'] ?? '');
+        if ($op==='register'||str_contains($name,'@')) $name=emailAddress($name);
+        else check((bool)preg_match('/^[\pL\d_-]{2,32}$/uD',$name),'请输入邮箱或原用户名');
+        check(strlen($pw)>=8 && strlen($pw)<=72 && !str_contains($pw,chr(0)),'密码需 8–72 字节');
+        if ($op==='register') registerEmail($name,$pw,$p);
+        $u = query('SELECT * FROM users WHERE name=?', $name)->fetch();
+        check($u && password_verify($pw, $u['hash']), '用户名或密码错误');
+        if ($op === 'admin_login') check(!empty($u['admin']), '该账号没有管理员权限');
+        session_regenerate_id(true);
+        $_SESSION['uid'] = (int)$u['id'];
+        return true;
+    }
+
+    $uid = (int)($_SESSION['uid'] ?? 0);
+    session_write_close();
+    $u = query('SELECT name,balance,admin FROM users WHERE id=?', $uid)->fetch();
+    if ($op === 'admin_session') return $u && !empty($u['admin']) ? ['name'=>$u['name']] : null;
+    if (!$u && $op === 'state') return null;
+    check((bool)$u, '请登录');
+    $u['admin'] = (int)$u['admin'];
+    $u['balance'] = (int)$u['balance'];
+    $id = (int)($p['id'] ?? 0);
+
+    if (str_starts_with($op, 'admin_')) {
+        check((bool)$u['admin'], '仅管理员可操作');
+        require_once __DIR__.'/admin.php';
+        return match ($op) {
+            'admin_mail','admin_mail_test','admin_mail_save'=>mailAdmin($op,$p),
+            'admin_dashboard'=>adminDashboard(),
+            'admin_page'=>adminPage($p),
+            'admin_credit'=>adjustCredits($uid,$p),
+            default=>throw new DomainException('未知管理操作')
+        };
+    }
+    if ($op === 'model_save') {
+        check((bool)$u['admin']);
+        return saveOnlineModel($p);
+    }
+    if ($op === 'unpublish') {
+        check((bool)$u['admin']);
+        check(query('UPDATE boards SET shared=0,version=version+1 WHERE id=? AND shared=1 AND owner=?', $id, $uid)->rowCount() === 1);
+        return true;
+    }
+    if ($op === 'pay') {
+        return nativePay($uid, (int)($p['yuan'] ?? 0));
+    }
+
+    if ($op === 'state') {
+        $jobSql = $u['admin']
+            ? 'SELECT j.id,j.node,j.state,j.cost,j.kind,j.prompt,j.ratio,j.duration,j.source_id,j.attempts,j.error,j.account_id,CASE WHEN j.kind=\'text\' THEN j.media END AS output,a.name AS account_name
+               FROM jobs j LEFT JOIN muse_accounts a ON a.id=j.account_id WHERE j.owner=? AND j.board=? AND j.board>0 ORDER BY j.id DESC LIMIT 100'
+            : 'SELECT id,node,state,cost,kind,prompt,ratio,duration,source_id,attempts,error,CASE WHEN kind=\'text\' THEN media END AS output FROM jobs WHERE owner=? AND board=? AND board>0 ORDER BY id DESC LIMIT 100';
+        $compact = !empty($p['compact']);
+        $poolStats = $u['admin'] ? query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS active FROM muse_accounts")->fetch() : null;
+        return [
+            'user' => $u,
+            'prices' => PRICE,
+            'models' => $compact ? [] : onlineModels((bool)$u['admin']),
+            'pool_stats' => $poolStats,
+            'boards' => $compact ? [] : query('SELECT id,title,shared,owner=? AS mine FROM boards WHERE owner=? OR shared=1 ORDER BY id DESC', $uid, $uid)->fetchAll(),
+            'jobs' => query($jobSql, $uid, $id)->fetchAll(),
+            'review' => !$compact && $u['admin'] ? query("SELECT id,cost,kind,error,account_id FROM jobs WHERE state='review' ORDER BY id DESC LIMIT 50")->fetchAll() : [],
+        ];
+    }
+
+    // Admin pool & job operations
+    if (str_starts_with($op, 'pool_') || $op === 'refund' || $op === 'job_retry') {
+        check((bool)$u['admin'], '仅管理员可操作');
+        if ($op === 'refund') {
+            db()->beginTransaction();
+            refund($id, 'review', '管理员人工核对退款');
+            return db()->commit();
+        }
+        if ($op === 'job_retry') {
+            $ok = query("UPDATE jobs SET state='queued', remote=NULL, error=NULL, attempts=0, updated=" . nowSql() . " WHERE id=? AND state='review'", $id)->rowCount() === 1;
+            check($ok, '仅待核对任务支持重新入队');
+            return true;
+        }
+        if ($op === 'pool_list') return poolList(true);
+        if ($op === 'pool_save') return ['id' => poolSave($p)];
+        if ($op === 'pool_import') {
+            return poolImport(
+                (string)($p['text'] ?? ''),
+                (string)($p['mode'] ?? 'muse_cookie'),
+                (string)($p['base_url'] ?? ''),
+                (int)($p['max_concurrency'] ?? 1)
+            );
+        }
+        if ($op === 'pool_toggle') {
+            poolToggle($id, (bool)($p['enable'] ?? true));
+            return true;
+        }
+        if ($op === 'pool_reset') {
+            poolResetAccount($id);
+            return true;
+        }
+        if ($op === 'pool_delete') {
+            poolDelete($id);
+            return true;
+        }
+        if ($op === 'pool_check') {
+            $acc = poolGet($id);
+            check((bool)$acc, '号池账号不存在');
+            return museCheckAccount($acc);
+        }
+        if ($op === 'pool_check_all') {
+            $rows = query("SELECT * FROM muse_accounts WHERE status<>'disabled' ORDER BY id ASC")->fetchAll();
+            $okCount = 0;
+            $failCount = 0;
+            foreach ($rows as $acc) {
+                $r = museCheckAccount($acc);
+                if (!empty($r['ok'])) $okCount++;
+                else $failCount++;
+            }
+            return ['checked' => count($rows), 'ok' => $okCount, 'failed' => $failCount];
+        }
+        check(false, '未知的号池操作');
+    }
+
+    if ($op === 'load') {
+        return query('SELECT * FROM boards WHERE id=? AND (owner=? OR shared=1)', $id, $uid)->fetch();
+    }
+
+    if ($op === 'save') {
+        check(empty($p['shared']) || ($u['admin'] && !$id && !empty($p['publish'])), '模板只能单独发布');
+        if (!empty($p['shared'])) {
+            foreach ($p['nodes'] as &$item) unset($item['assetId'], $item['filename']);
+            unset($item);
+        }
+        graph($p['nodes']);
+        $title = trim((string)$p['title']);
+        check($title !== '' && strlen($title) <= 80, '请填写工作流名称，最多 80 字节');
+        $args = [$title, json_encode($p['nodes'], JSON_THROW_ON_ERROR), (int)!empty($p['shared']), $uid];
+        if (!$id) {
+            query('INSERT INTO boards(title,graph,shared,owner) VALUES(?,?,?,?)', ...$args);
+            return ['id' => (int)db()->lastInsertId(), 'version' => 1];
+        }
+        check(
+            query('UPDATE boards SET title=?,graph=?,shared=?,version=version+1 WHERE owner=? AND id=? AND version=? AND shared=0', ...[...$args, $id, (int)$p['version']])->rowCount() === 1,
+            '工作流已更新，请重新打开或另存副本'
+        );
+        return ['id' => $id, 'version' => (int)$p['version'] + 1];
+    }
+
+    if ($op === 'quote') {
+        $b = query('SELECT graph FROM boards WHERE owner=? AND id=? AND version=? AND shared=0', $uid, $id, (int)$p['version'])->fetch();
+        check((bool)$b, '工作流未保存或版本过期');
+        $steps = plan(graph(json_decode($b['graph'], true, 32, JSON_THROW_ON_ERROR)), (string)($p['node'] ?? ''));
+        $reused = false;
+        if (count($steps) === 2 && findReusableImageJob($uid, $id, $steps[0]) !== null) {
+            array_shift($steps);
+            $reused = true;
+        }
+        $withImage=false;
+        $mentions=[];
+        foreach ($steps as $step) {
+            if (imageAsset($uid,$step)) $withImage=true;
+            $mentions += $step['mentionOnly'] ?? [];
+        }
+        return ['cost' => array_sum(array_column($steps, 'cost')), 'reused_image' => $reused, 'with_image'=>$withImage, 'mentions'=>array_keys($mentions)];
+    }
+
+    check($op === 'run' && preg_match('/^[a-f0-9-]{36}$/D', (string)($p['token'] ?? '')) === 1);
+    $hasPool = (bool)query("SELECT id FROM muse_accounts WHERE status IN ('active','cooldown') LIMIT 1")->fetchColumn();
+    check($hasPool, '号池暂无可用账号，请管理员先在「号池管理」中添加 Muse 账号');
+
+    db()->beginTransaction();
+    $b = query('SELECT graph FROM boards WHERE owner=? AND id=? AND version=? AND shared=0' . forUpdateSql(), $uid, $id, (int)$p['version'])->fetch();
+    check((bool)$b, '工作流已更新，请重新保存后运行');
+    $steps = plan(graph(json_decode($b['graph'], true, 32, JSON_THROW_ON_ERROR)), (string)$p['node']);
+    $source = null;
+    if (count($steps) === 2) {
+        $source = findReusableImageJob($uid, $id, $steps[0]);
+        if ($source !== null) array_shift($steps);
+    }
+    $source ??= imageAsset($uid,$steps[0]);
+    checkRoutes($steps);
+    $cost = array_sum(array_column($steps, 'cost'));
+    check($cost === (int)$p['cost'], '费用已变化，请刷新后重试');
+    check(query('UPDATE users SET balance=balance-? WHERE id=? AND balance>=?', $cost, $uid, $cost)->rowCount() === 1, '积分不足，请充值');
+
+    foreach ($steps as $i => $n) {
+        check(!query("SELECT id FROM jobs WHERE owner=? AND board=? AND node=? AND state IN ('queued','running','poll')", $uid, $id, $n['id'])->fetchColumn(), '节点正在执行');
+        query(
+            'INSERT INTO jobs(owner,board,node,token,kind,prompt,ratio,duration,cost,source_id,account_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            $uid, $id, $n['id'], $i ? bin2hex(random_bytes(16)) : $p['token'], $n['kind'], $n['prompt'], $n['ratio'], (int)$n['duration'], $n['cost'], $source, ((int)($n['modelId'] ?? 0)) ?: null
+        );
+        $source = (int)db()->lastInsertId();
+    }
+    return db()->commit();
+}
+
+try {
+    if (isset($_GET['media'])) {
+        $uid = (int)($_SESSION['uid'] ?? 0);
+        session_write_close();
+        $job = query("SELECT id,kind,media,local_media,account_id FROM jobs WHERE owner=? AND id=? AND kind<>'text' AND state='done'", $uid, (int)$_GET['media'])->fetch();
+        check((bool)$job, '媒体不存在或无权限');
+        if (!empty($job['local_media'])) {
+            $local = localMediaFile((string)$job['local_media']);
+            if (is_file($local) && filesize($local) > 0) {
+                serveFileWithRange($local);
+            }
+        }
+        // Fallback: lazily cache from bound account
+        check(!empty($job['media']), '媒体文件已过期');
+        $acc = !empty($job['account_id']) ? poolGet((int)$job['account_id']) : null;
+        if (!$acc) {
+            $acc = ['mode' => 'muse_api', 'base_url' => getenv('MUSE_URL') ?: 'http://127.0.0.1:18610', 'api_key' => getenv('MUSE_KEY') ?: '', 'cookie' => '', 'proxy' => ''];
+        }
+        $localName = museDownloadMedia($acc, (string)$job['media'], (int)$job['id'], (string)$job['kind']);
+        query('UPDATE jobs SET local_media=? WHERE id=?', $localName, (int)$job['id']);
+        serveFileWithRange(localMediaFile($localName));
+    }
+
+    header('Content-Type: application/json');
+    check(($_SERVER['HTTP_X_MUSE'] ?? '') === '1');
+    if (isset($_GET['upload'])) {
+        $uid=(int)($_SESSION['uid'] ?? 0);
+        session_write_close();
+        echo json_encode(uploadAsset($uid,(string)$_GET['upload'],$_FILES['asset'] ?? []));
+        exit;
+    }
+    echo json_encode(api(json_decode((string)file_get_contents('php://input'), true, 32, JSON_THROW_ON_ERROR)), JSON_THROW_ON_ERROR);
+} catch (Throwable $e) {
+    if (db()->inTransaction()) db()->rollBack();
+    if ($e instanceof PDOException) {
+        $msg = (string)$e->getMessage();
+        $isDup = $e->getCode() === '23000' || str_contains($msg, 'UNIQUE constraint failed');
+        $e = new DomainException($isDup ? '名称或提交已存在，请更换后重试' : '数据库不可用，请检查数据库连接和初始化状态');
+    }
+    header('Content-Type: application/json');
+    http_response_code(400);
+    if (!$e instanceof DomainException) error_log(get_class($e) . ' ' . $e->getCode() . ' line ' . $e->getLine() . ': ' . $e->getMessage());
+    echo json_encode(['error' => $e instanceof DomainException ? $e->getMessage() : '操作失败，请检查服务配置或重复提交']);
+}

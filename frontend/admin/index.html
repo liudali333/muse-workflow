@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Muse 管理后台</title>
+<link rel="stylesheet" href="admin.css?v=1">
+</head>
+<body>
+<section id="gate">
+  <form id="login" method="post" class="panel">
+    <div class="brand"><i>✦</i> MUSE</div>
+    <h1>登录管理后台</h1>
+    <p>使用已有管理员账号登录</p>
+    <label>邮箱或原用户名<input name="name" autocomplete="username" required></label>
+    <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+    <div id="loginError" class="error" role="alert"></div>
+    <button class="go">登录</button>
+    <a href="../">返回工作流</a>
+  </form>
+</section>
+<div id="shell" hidden>
+  <aside>
+    <div class="brand"><i>✦</i> MUSE</div>
+    <nav aria-label="管理菜单"></nav>
+    <div class="account"><span id="who"></span><button id="logout">退出登录</button></div>
+  </aside>
+  <main>
+    <header>
+      <div><small>MUSE / 管理后台</small><h1 id="heading"></h1></div>
+      <div class="row"><a href="../">返回工作流 ↗</a><button id="reload">刷新</button></div>
+    </header>
+    <div id="notice" class="error" role="alert"></div>
+    <div id="mailer" hidden>
+      <form id="mailConfig" class="panel" method="post" style="display:grid;gap:16px;max-width:640px;padding:24px">
+        <b>注册验证码 · SMTP</b>
+        <label>发件邮箱<input name="sender" type="email" placeholder="noreply@example.com" required></label>
+        <label>SMTP 服务器<input name="host" placeholder="smtp.example.com" required></label>
+        <div class="row"><label>加密方式<select name="security"><option value="ssl">SSL / TLS</option><option value="tls">STARTTLS</option></select></label>
+        <label>端口<input name="port" value="465" type="number" min="1" max="65535" required></label></div>
+        <label>SMTP 用户名<input name="username" autocomplete="off" placeholder="留空使用发件邮箱"></label>
+        <small id="qqHelp" hidden>QQ 邮箱请填写完整邮箱地址或留空，使用 SMTP 授权码。修改用户名后请重新输入授权码并保存。</small>
+        <label>授权码或应用密码<input type="password" name="secret" autocomplete="new-password"></label>
+        <small id="mailState"></small>
+        <button class="go">保存发件设置</button>
+      </form>
+      <form id="mailTest" method="post" class="row" style="margin-top:18px">
+        <input type="email" name="to" required placeholder="测试收件邮箱"><button>使用已保存配置发送测试邮件</button>
+      </form>
+    </div>
+    <div id="dashboard" hidden></div>
+    <section id="listing" class="panel" hidden>
+      <form id="searchForm" class="row">
+        <input id="search" aria-label="搜索" placeholder="搜索用户名或用户 ID">
+        <select id="filter" aria-label="状态"></select>
+        <button class="go">查询</button>
+        <button id="resetSearch" type="button">重置</button>
+      </form>
+      <div id="data"></div>
+      <div class="pager row"><small id="total"></small><button id="prev">上一页</button><button id="next">下一页</button></div>
+    </section>
+    <section id="pool" hidden><div class="row tools"><p>管理 Muse 账号、接口和并发额度</p><button id="checkAll">批量测活</button></div><div id="poolBody"></div></section>
+  </main>
+</div>
+<dialog id="credit">
+  <form id="creditForm">
+    <h2>调整用户积分</h2>
+    <p id="target"></p>
+    <div class="fields">
+      <label>操作<select id="direction"><option value="1">人工充值</option><option value="-1">扣减积分</option></select></label>
+      <label>积分数量<input id="points" type="number" min="1" max="2147483647" step="1" required></label>
+    </div>
+    <div id="calc"></div>
+    <label>操作说明<textarea id="reason" rows="3" required maxlength="255" placeholder="填写原因或线下收款凭证号"></textarea></label>
+    <p>只调整积分余额，不发起微信扣款或原路退款。</p>
+    <div class="error" id="creditError" role="alert"></div>
+    <div class="row actions"><button type="button" id="cancel">取消</button><button class="go" id="submitCredit">确认调整</button></div>
+  </form>
+</dialog>
+<div id="toast" role="status"></div>
+<script src="../pool-ui.js?v=diag12"></script>
+<script src="admin.js?v=restore22"></script>
+</body></html>
