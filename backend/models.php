@@ -40,13 +40,16 @@ function saveOnlineModel(array $p): int {
     return $id;
 }
 
-function checkRoutes(array $steps): void {
+function checkRoutes(array $steps, int $uid = 0): void {
+    ensurePoolOwnerColumn();
     foreach ($steps as $step) {
         $id = (int)($step['modelId'] ?? 0);
         if ($id) {
             check((bool)query("SELECT id FROM muse_accounts WHERE id=? AND mode=? AND status='active'" . forUpdateSql(), $id, 'model_'.$step['kind'])->fetchColumn(), '所选模型不可用，请重新选择');
         } else {
-            check((bool)query("SELECT id FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api') AND status IN ('active','cooldown') LIMIT 1")->fetchColumn(), '默认号池不可用，请选择在线模型');
+            $hasOwn = $uid > 0 && poolUserHasOwnAccount($uid);
+            $hasPublic = (bool)query("SELECT id FROM muse_accounts WHERE owner_id=0 AND mode IN ('muse_cookie','muse_api') AND status IN ('active','cooldown') LIMIT 1")->fetchColumn();
+            check($hasOwn || $hasPublic, '默认号池暂无可用账号，可先在「我的号池」添加自己的 Cookie 免费使用，或选择在线模型');
         }
     }
 }

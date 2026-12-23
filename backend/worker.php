@@ -12,6 +12,7 @@ check(function_exists('proc_open'), 'PHP CLI 已禁用 proc_open，请在 php.in
 if (isSqlite()) {
     ensureSqliteSchema();
 }
+ensurePoolOwnerColumn();
 
 function childPhpCommand(array $args): array {
     $cmd = [PHP_BINARY];
@@ -135,14 +136,19 @@ function executeJob(int $jobId): void {
         }
     }
     $sourcePath = resolveSourceImagePath($j);
+    $poolOwnerId = (!$modelId && (int)$j['cost'] === 0) ? (int)$j['owner'] : 0;
     $tried = [];
-    $lastError = '号池暂无可用账号';
+    $lastError = $poolOwnerId > 0 ? '您的个人号池暂无可用账号' : '公共号池暂无可用账号';
     $maxAttempts = $modelId ? 1 : max(1, MAX_JOB_ATTEMPTS);
 
     for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
-        $account = poolAcquire($tried, $modelId, $j['kind']==='text');
+        $account = poolAcquire($tried, $modelId, $j['kind'] === 'text', $poolOwnerId);
         if (!$account) {
             if (!$tried) {
+                // If personal pool has zero active/cooldown accounts left, fail cleanly instead of hanging in queued
+                if ($poolOwnerId > 0 && !poolUserHasOwnAccount($poolOwnerId)) {
+                    break;
+                }
                 // Pool temporarily busy or cooling down: re-queue without consuming attempt
                 query("UPDATE jobs SET state='queued', error=?, updated=" . nowSql() . " WHERE id=? AND state='running'", '等待号池空闲槽位', $jobId);
                 return;
@@ -184,7 +190,12 @@ function executeJob(int $jobId): void {
 
     // All attempts failed -> auto-refund with clear error
     beginWriteTransaction();
-    refund($jobId, 'running', $modelId ? $lastError : '已切换 ' . count($tried) . ' 个账号仍失败：' . $lastError);
+    $failMsg = $modelId
+        ? $lastError
+        : ($poolOwnerId > 0
+            ? '您的个人账号不可用，请在「我的号池」检查或更新 Cookie：' . $lastError
+            : '已切换 ' . count($tried) . ' 个账号仍失败：' . $lastError);
+    refund($jobId, 'running', $failMsg);
     db()->commit();
 }
 
@@ -377,7 +388,10 @@ while (true) {
         $conds = ["(j.state='poll' AND j.updated < " . agoSql(5) . ')'];
         if ($hasFreeAccount || !$children) {
             $conds[] = "(j.state='queued' AND (s.id IS NULL OR s.state='done') AND (
-                (j.account_id IS NULL AND EXISTS (SELECT 1 FROM muse_accounts a WHERE a.mode IN ('muse_cookie','muse_api') AND a.status='active' AND a.active_jobs<a.max_concurrency))
+                (j.account_id IS NULL AND (
+                    EXISTS (SELECT 1 FROM muse_accounts a WHERE a.mode IN ('muse_cookie','muse_api') AND a.owner_id=(CASE WHEN j.cost=0 THEN j.owner ELSE 0 END) AND a.status='active' AND a.active_jobs<a.max_concurrency)
+                    OR (j.cost=0 AND NOT EXISTS (SELECT 1 FROM muse_accounts a WHERE a.mode IN ('muse_cookie','muse_api') AND a.owner_id=j.owner AND a.status IN ('active','cooldown')))
+                ))
                 OR (j.account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM muse_accounts a WHERE a.id=j.account_id AND (a.status='cooldown' OR (a.status='active' AND a.active_jobs>=a.max_concurrency))))
             ))";
         }

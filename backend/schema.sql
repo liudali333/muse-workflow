@@ -30,6 +30,7 @@ CREATE TABLE boards (
 
 CREATE TABLE muse_accounts (
  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+ owner_id BIGINT NOT NULL DEFAULT 0,
  name VARCHAR(64) UNIQUE NOT NULL,
  mode VARCHAR(16) NOT NULL DEFAULT 'muse_cookie',
  base_url VARCHAR(255) NOT NULL DEFAULT 'https://muse.ai',
@@ -48,7 +49,8 @@ CREATE TABLE muse_accounts (
  last_error VARCHAR(500) DEFAULT '',
  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
- INDEX(status, cooldown_until, active_jobs, last_used_at)
+ INDEX(status, cooldown_until, active_jobs, last_used_at),
+ INDEX idx_pool_owner(owner_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE jobs (

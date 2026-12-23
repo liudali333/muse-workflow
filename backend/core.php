@@ -4,7 +4,7 @@ declare(strict_types=1);
 const PRICE = ['text' => 1, 'image' => 1, 'video' => 10];
 const MAX_JOB_ATTEMPTS = 3;
 const VIDEO_POLL_TIMEOUT = 900;
-const SQLITE_SCHEMA_VERSION = 2;
+const SQLITE_SCHEMA_VERSION = 3;
 
 function appConfig(?string $key = null, mixed $default = null): mixed {
     static $cfg;
@@ -334,6 +334,7 @@ function ensureSqliteSchema(): void {
         );
         CREATE TABLE IF NOT EXISTS muse_accounts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id INTEGER NOT NULL DEFAULT 0,
             name TEXT UNIQUE NOT NULL,
             mode TEXT NOT NULL DEFAULT 'muse_cookie',
             base_url TEXT NOT NULL DEFAULT 'https://muse.ai',
@@ -423,6 +424,11 @@ function ensureSqliteSchema(): void {
             $pdo->exec("ALTER TABLE jobs ADD COLUMN $col $def");
         }
     }
+    $accCols = array_column(query('PRAGMA table_info(muse_accounts)')->fetchAll(), 'name');
+    if (!in_array('owner_id', $accCols, true)) {
+        $pdo->exec('ALTER TABLE muse_accounts ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 0');
+    }
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_pool_owner ON muse_accounts(owner_id, status)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_jobs_poll ON jobs(state, poll_started_at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state, updated, id)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_jobs_board_owner ON jobs(board, owner)');

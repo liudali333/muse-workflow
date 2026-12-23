@@ -70,26 +70,70 @@ function poolValidateBaseUrl(string $url, string $default): string {
     return rtrim($url, '/');
 }
 
-function poolSave(array $in): int {
+function ensurePoolOwnerColumn(): void {
+    static $ready = false;
+    if ($ready) return;
+    if (isSqlite()) {
+        $cols = array_column(query('PRAGMA table_info(muse_accounts)')->fetchAll(), 'name');
+        if (!in_array('owner_id', $cols, true)) {
+            db()->exec('ALTER TABLE muse_accounts ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 0');
+            db()->exec('CREATE INDEX IF NOT EXISTS idx_pool_owner ON muse_accounts(owner_id, status)');
+        }
+        $ready = true;
+        return;
+    }
+    try {
+        query('SELECT owner_id FROM muse_accounts WHERE 1=0');
+    } catch (PDOException $e) {
+        if ($e->getCode() !== '42S22') throw $e;
+        db()->exec('ALTER TABLE muse_accounts ADD COLUMN owner_id BIGINT NOT NULL DEFAULT 0 AFTER id, ADD INDEX idx_pool_owner(owner_id, status)');
+    }
+    $ready = true;
+}
+
+function poolUserHasOwnAccount(int $uid): bool {
+    if ($uid <= 0) return false;
+    ensurePoolOwnerColumn();
+    query("UPDATE muse_accounts SET status='active', cooldown_until=NULL WHERE owner_id=? AND status='cooldown' AND cooldown_until IS NOT NULL AND cooldown_until<=" . nowSql(), $uid);
+    return (bool)query(
+        "SELECT id FROM muse_accounts WHERE owner_id=? AND mode IN ('muse_cookie','muse_api') AND status IN ('active','cooldown') LIMIT 1",
+        $uid
+    )->fetchColumn();
+}
+
+function poolSave(array $in, int $actorUid = 0, bool $isAdmin = true): int {
+    ensurePoolOwnerColumn();
     $id = (int)($in['id'] ?? 0);
     $name = trim((string)($in['name'] ?? ''));
     check($name !== '' && strlen($name) <= 64, '账号名称不能为空且不超过 64 字符');
-    $mode = (string)($in['mode'] ?? 'muse_cookie');
+    $mode = $isAdmin ? (string)($in['mode'] ?? 'muse_cookie') : 'muse_cookie';
     check(in_array($mode, ['muse_cookie', 'muse_api'], true), '仅支持 muse_cookie 或 muse_api 模式');
-    $baseUrl = poolValidateBaseUrl((string)($in['base_url'] ?? ''), $mode === 'muse_cookie' ? 'https://muse.ai' : 'http://127.0.0.1:18610');
+    $baseUrl = $isAdmin
+        ? poolValidateBaseUrl((string)($in['base_url'] ?? ''), $mode === 'muse_cookie' ? 'https://muse.ai' : 'http://127.0.0.1:18610')
+        : 'https://muse.ai';
     $proxy = poolValidateProxy((string)($in['proxy'] ?? ''));
     $maxConc = (int)($in['max_concurrency'] ?? 1);
-    check($maxConc >= 1 && $maxConc <= 10, '单号最大并发需在 1–10 之间');
+    check($maxConc >= 1 && $maxConc <= ($isAdmin ? 10 : 5), $isAdmin ? '单号最大并发需在 1–10 之间' : '单号最大并发需在 1–5 之间');
+
+    // Ownership: non-admin always owns their accounts; admin chooses shared (0) or personal ($actorUid)
+    $scope = (string)($in['scope'] ?? ($isAdmin ? 'shared' : 'mine'));
+    $ownerId = $isAdmin ? ($scope === 'mine' ? $actorUid : 0) : $actorUid;
 
     $cookieInput = poolNormalizeCookie((string)($in['cookie'] ?? ''));
-    $apiKeyInput = trim((string)($in['api_key'] ?? ''));
+    $apiKeyInput = $isAdmin ? trim((string)($in['api_key'] ?? '')) : '';
 
     if ($id > 0) {
         $old = poolGet($id);
-        check(!str_starts_with($old['mode'] ?? '', 'model_'), '请从模型列表编辑');
         check((bool)$old, '号池账号不存在');
-        if ($mode!==$old['mode'] || $baseUrl!==$old['base_url']) {
-            check($mode==='muse_cookie' ? $cookieInput!=='' : $apiKeyInput!=='', '变更服务地址或接入方式时请重新输入凭据');
+        check(!str_starts_with($old['mode'] ?? '', 'model_'), '请从模型列表编辑');
+        if (!$isAdmin) {
+            check((int)$old['owner_id'] === $actorUid, '无权编辑他人账号');
+            $ownerId = $actorUid;
+        } elseif (!array_key_exists('scope', $in)) {
+            $ownerId = (int)$old['owner_id'];
+        }
+        if ($mode !== $old['mode'] || $baseUrl !== $old['base_url']) {
+            check($mode === 'muse_cookie' ? $cookieInput !== '' : $apiKeyInput !== '', '变更服务地址或接入方式时请重新输入凭据');
         }
         $cookie = $cookieInput !== '' ? $cookieInput : (string)$old['cookie'];
         $apiKey = $apiKeyInput !== '' ? $apiKeyInput : (string)$old['api_key'];
@@ -98,12 +142,12 @@ function poolSave(array $in): int {
         } else {
             check($apiKey !== '', 'API 模式必须填写 API Key');
         }
-        if ($mode==='muse_cookie') $apiKey=''; else $cookie='';
-        $status = (string)($in['status'] ?? $old['status']);
+        if ($mode === 'muse_cookie') $apiKey = ''; else $cookie = '';
+        $status = $isAdmin ? (string)($in['status'] ?? $old['status']) : (string)$old['status'];
         check(in_array($status, ['active', 'cooldown', 'disabled', 'invalid'], true), '无效的账号状态');
         query(
-            'UPDATE muse_accounts SET name=?, mode=?, base_url=?, cookie=?, api_key=?, proxy=?, max_concurrency=?, status=?, updated_at=' . nowSql() . ' WHERE id=?',
-            $name, $mode, $baseUrl, $cookie, $apiKey, $proxy, $maxConc, $status, $id
+            'UPDATE muse_accounts SET owner_id=?, name=?, mode=?, base_url=?, cookie=?, api_key=?, proxy=?, max_concurrency=?, status=?, updated_at=' . nowSql() . ' WHERE id=?',
+            $ownerId, $name, $mode, $baseUrl, $cookie, $apiKey, $proxy, $maxConc, $status, $id
         );
         return $id;
     }
@@ -114,20 +158,27 @@ function poolSave(array $in): int {
         check($apiKeyInput !== '', 'API 模式必须填写 API Key');
     }
     query(
-        'INSERT INTO muse_accounts(name, mode, base_url, cookie, api_key, proxy, max_concurrency, status) VALUES(?,?,?,?,?,?,?,?)',
-        $name, $mode, $baseUrl, $cookieInput, $apiKeyInput, $proxy, $maxConc, 'active'
+        'INSERT INTO muse_accounts(owner_id, name, mode, base_url, cookie, api_key, proxy, max_concurrency, status) VALUES(?,?,?,?,?,?,?,?,?)',
+        $ownerId, $name, $mode, $baseUrl, $cookieInput, $apiKeyInput, $proxy, $maxConc, 'active'
     );
     return (int)db()->lastInsertId();
 }
 
-function poolImport(string $text, string $mode = 'muse_cookie', string $defaultBaseUrl = '', int $maxConc = 1): array {
+function poolImport(string $text, string $mode = 'muse_cookie', string $defaultBaseUrl = '', int $maxConc = 1, int $actorUid = 0, bool $isAdmin = true, string $scope = 'shared'): array {
+    ensurePoolOwnerColumn();
+    if (!$isAdmin) {
+        $mode = 'muse_cookie';
+        $defaultBaseUrl = 'https://muse.ai';
+        $scope = 'mine';
+    }
     check(in_array($mode, ['muse_cookie', 'muse_api'], true), '导入模式无效');
-    check($maxConc >= 1 && $maxConc <= 10, '并发数需在 1–10 之间');
+    check($maxConc >= 1 && $maxConc <= ($isAdmin ? 10 : 5), '并发数超出允许范围');
     $lines = preg_split('/\r?\n/', trim($text)) ?: [];
     $imported = 0;
     $updated = 0;
     $errors = [];
     $seq = 1;
+    $prefix = (!$isAdmin || $scope === 'mine') ? ('u' . $actorUid . '-muse-') : 'muse-';
     foreach ($lines as $idx => $rawLine) {
         $line = trim($rawLine);
         if ($line === '' || str_starts_with($line, '#')) continue;
@@ -135,17 +186,21 @@ function poolImport(string $text, string $mode = 'muse_cookie', string $defaultB
             $parts = array_map('trim', explode('|', $line));
             if ($mode === 'muse_cookie') {
                 if (count($parts) === 1) {
-                    $name = 'muse-' . date('mdHi') . '-' . $seq++;
+                    $name = $prefix . date('mdHi') . '-' . $seq++;
                     $cookie = $parts[0];
                     $proxy = '';
                 } else {
-                    $name = $parts[0] ?: ('muse-' . date('mdHi') . '-' . $seq++);
+                    $name = $parts[0] ?: ($prefix . date('mdHi') . '-' . $seq++);
                     $cookie = $parts[1] ?? '';
                     $proxy = $parts[2] ?? '';
                 }
-                $existing = query('SELECT id FROM muse_accounts WHERE name=?', $name)->fetchColumn();
+                $existingRow = query('SELECT id, owner_id FROM muse_accounts WHERE name=?', $name)->fetch();
+                if ($existingRow && !$isAdmin && (int)$existingRow['owner_id'] !== $actorUid) {
+                    throw new DomainException('名称已被占用，请更换账号名');
+                }
+                $existing = $existingRow ? (int)$existingRow['id'] : 0;
                 poolSave([
-                    'id' => $existing ? (int)$existing : 0,
+                    'id' => $existing,
                     'name' => $name,
                     'mode' => 'muse_cookie',
                     'base_url' => $defaultBaseUrl ?: 'https://muse.ai',
@@ -153,7 +208,8 @@ function poolImport(string $text, string $mode = 'muse_cookie', string $defaultB
                     'proxy' => $proxy,
                     'max_concurrency' => $maxConc,
                     'status' => 'active',
-                ]);
+                    'scope' => $scope,
+                ], $actorUid, $isAdmin);
                 $existing ? $updated++ : $imported++;
             } else {
                 check(count($parts) >= 2, 'API 批量格式：名称 | URL | Key | 代理(可选)，或 URL | Key');
@@ -168,9 +224,9 @@ function poolImport(string $text, string $mode = 'muse_cookie', string $defaultB
                     $key = $parts[2] ?? '';
                     $proxy = $parts[3] ?? '';
                 }
-                $existing = query('SELECT id FROM muse_accounts WHERE name=?', $name)->fetchColumn();
+                $existing = (int)(query('SELECT id FROM muse_accounts WHERE name=?', $name)->fetchColumn() ?: 0);
                 poolSave([
-                    'id' => $existing ? (int)$existing : 0,
+                    'id' => $existing,
                     'name' => $name,
                     'mode' => 'muse_api',
                     'base_url' => $url,
@@ -178,7 +234,8 @@ function poolImport(string $text, string $mode = 'muse_cookie', string $defaultB
                     'proxy' => $proxy,
                     'max_concurrency' => $maxConc,
                     'status' => 'active',
-                ]);
+                    'scope' => $scope,
+                ], $actorUid, $isAdmin);
                 $existing ? $updated++ : $imported++;
             }
         } catch (Throwable $e) {
@@ -189,16 +246,26 @@ function poolImport(string $text, string $mode = 'muse_cookie', string $defaultB
 }
 
 function poolGet(int $id): ?array {
+    ensurePoolOwnerColumn();
     $row = query('SELECT * FROM muse_accounts WHERE id=?', $id)->fetch();
     return $row ?: null;
 }
 
-function poolList(bool $maskSecrets = true): array {
-    // Auto-recover expired cooldowns for accurate UI view
+function poolList(bool $maskSecrets = true, ?int $onlyOwnerId = null): array {
+    ensurePoolOwnerColumn();
     query("UPDATE muse_accounts SET status='active', cooldown_until=NULL WHERE status='cooldown' AND cooldown_until IS NOT NULL AND cooldown_until<=" . nowSql());
-    $rows = query('SELECT * FROM muse_accounts ORDER BY id DESC')->fetchAll();
+    if ($onlyOwnerId !== null) {
+        $rows = query(
+            "SELECT a.*, u.name AS owner_name FROM muse_accounts a LEFT JOIN users u ON u.id=a.owner_id
+             WHERE a.owner_id=? AND a.mode IN ('muse_cookie','muse_api') ORDER BY a.id DESC",
+            $onlyOwnerId
+        )->fetchAll();
+    } else {
+        $rows = query('SELECT a.*, u.name AS owner_name FROM muse_accounts a LEFT JOIN users u ON u.id=a.owner_id ORDER BY a.id DESC')->fetchAll();
+    }
     $stats = ['total' => 0, 'active' => 0, 'cooldown' => 0, 'invalid' => 0, 'disabled' => 0, 'active_jobs' => 0, 'capacity' => 0];
     foreach ($rows as &$r) {
+        $r['owner_id'] = (int)($r['owner_id'] ?? 0);
         $isPool = in_array($r['mode'], ['muse_cookie', 'muse_api'], true);
         if ($isPool) {
             $stats['total']++;
@@ -256,7 +323,8 @@ function poolResetActiveJobs(): void {
     query('UPDATE muse_accounts SET active_jobs=0 WHERE active_jobs<>0');
 }
 
-function poolAcquire(array $excludeIds = [], int $modelId = 0, bool $textOnly = false): ?array {
+function poolAcquire(array $excludeIds = [], int $modelId = 0, bool $textOnly = false, int $ownerId = 0): ?array {
+    ensurePoolOwnerColumn();
     beginWriteTransaction();
     try {
         query("UPDATE muse_accounts SET status='active', cooldown_until=NULL WHERE status='cooldown' AND cooldown_until IS NOT NULL AND cooldown_until<=" . nowSql());
@@ -267,7 +335,12 @@ function poolAcquire(array $excludeIds = [], int $modelId = 0, bool $textOnly = 
             $notIn = ' AND id NOT IN (' . implode(',', array_fill(0, count($excludeIds), '?')) . ')';
             $params = $excludeIds;
         }
-        $notIn .= $modelId ? " AND id=$modelId" : " AND mode IN ('muse_cookie','muse_api')";
+        if ($modelId) {
+            $notIn .= " AND id=$modelId";
+        } else {
+            $notIn .= " AND mode IN ('muse_cookie','muse_api') AND owner_id=?";
+            $params[] = $ownerId;
+        }
         $sql = "SELECT * FROM muse_accounts WHERE status='active' AND active_jobs < max_concurrency$notIn
                 ORDER BY active_jobs ASC, COALESCE(last_used_at, '1970-01-01 00:00:00') ASC, id ASC LIMIT 1" . forUpdateSql();
         $acc = query($sql, ...$params)->fetch();

@@ -300,9 +300,12 @@ async function refresh(compact=false){
   $('#admin').hidden=!v.user.admin
   if(!compact)renderPanel()
   $('#adminLink').hidden=!v.user.admin
-  $('#poolBtn').hidden=!v.user.admin
+  $('#poolBtn').hidden=false
+  const ownTotal=Number(v.own_pool?.total||0),ownActive=Number(v.own_pool?.active||0),ownUsable=Number(v.own_pool?.usable||0)
   if(v.user.admin && v.pool_stats){
-    $('#poolBtn').textContent=`号池管理 (${v.pool_stats.active}/${v.pool_stats.total})`
+    $('#poolBtn').textContent=`号池管理 (${v.pool_stats.active}/${v.pool_stats.total})`+(ownUsable>0?' · 自有免费':'')
+  }else{
+    $('#poolBtn').textContent=ownTotal>0?`我的号池 (${ownActive}/${ownTotal}${ownUsable>0?' · 免费':''})`:'＋ 我的号池'
   }
   $('#account').textContent=v.user.name+' · '+v.user.balance+' 积分'
   results()
@@ -331,7 +334,10 @@ async function run(n){
     const q=await api('quote',{node:n.id})
     const tip=(q.reused_image?'（已复用上游历史图片）':'')+(q.with_image?'\n本次会把引用的图片发送给所选模型。':'')
     const refs=q.mentions?.length?'\n'+q.mentions.join('、')+' 仅作为文字标记，不发送音视频文件。':''
-    if(!confirm('执行已保存的工作流，共扣 '+q.cost+' 积分。'+tip+refs+'\n继续？'))return
+    const head=q.cost===0&&q.own_pool
+      ?'使用您的专属 Muse 账号执行，本次免费（0 积分）。'
+      :'执行已保存的工作流，共扣 '+q.cost+' 积分。'+(q.own_pool?'（其中默认 Muse 步骤走专属账号免费）':'')
+    if(!confirm(head+tip+refs+'\n继续？'))return
     await api('run',{node:n.id,token:crypto.randomUUID(),cost:q.cost})
     toast('任务已入队，号池正在调度执行')
     await refresh()
@@ -340,6 +346,8 @@ async function run(n){
 
 $('#poolBtn').onclick=safe(async()=>{
   poolTab='list';editingAcc=null
+  const titleEl=$('#poolModal h3')
+  if(titleEl)titleEl.textContent=state?.user?.admin?'Muse 号池管理':'我的 Muse 号池（自有免费）'
   $('#poolModal').showModal()
   await renderPool()
 })

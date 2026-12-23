@@ -189,7 +189,9 @@ function api(array $p): mixed {
                FROM jobs j LEFT JOIN muse_accounts a ON a.id=j.account_id WHERE j.owner=? AND j.board=? AND j.board>0 ORDER BY j.id DESC LIMIT 100'
             : 'SELECT id,node,state,cost,kind,prompt,ratio,duration,source_id,attempts,error,local_media,CASE WHEN kind=\'text\' THEN media END AS output FROM jobs WHERE owner=? AND board=? AND board>0 ORDER BY id DESC LIMIT 100';
         $compact = !empty($p['compact']);
+        ensurePoolOwnerColumn();
         $poolStats = $u['admin'] ? query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS active FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api')")->fetch() : null;
+        $ownPool = query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS active, COUNT(CASE WHEN status IN ('active','cooldown') THEN 1 END) AS usable FROM muse_accounts WHERE owner_id=? AND mode IN ('muse_cookie','muse_api')", $uid)->fetch();
         return [
             'user' => $u,
             'prices' => PRICE,
@@ -197,6 +199,7 @@ function api(array $p): mixed {
             'worker_alive' => workerStatus()['alive'],
             'models' => $compact ? [] : onlineModels((bool)$u['admin']),
             'pool_stats' => $poolStats,
+            'own_pool' => $ownPool,
             'boards' => $compact ? [] : query('SELECT id,title,shared,owner=? AS mine FROM boards WHERE owner=? OR shared=1 ORDER BY id DESC', $uid, $uid)->fetchAll(),
             'jobs' => query($jobSql, $uid, $id)->fetchAll(),
             'review' => !$compact && $u['admin'] ? query("SELECT id,cost,kind,error,account_id,remote,attempts FROM jobs WHERE state='review' ORDER BY id DESC LIMIT 50")->fetchAll() : [],
@@ -217,8 +220,62 @@ function api(array $p): mixed {
         return db()->commit();
     }
 
-    // Admin pool & job operations
-    if (str_starts_with($op, 'pool_') || $op === 'refund' || $op === 'job_retry' || $op === 'job_force_review') {
+    // Pool management: admins manage all accounts; regular users manage their own free Muse cookies
+    if (str_starts_with($op, 'pool_')) {
+        $isAdmin = (bool)$u['admin'];
+        if ($op === 'pool_list') return poolList(true, $isAdmin ? null : $uid);
+        if ($op === 'pool_save') return ['id' => poolSave($p, $uid, $isAdmin)];
+        if ($op === 'pool_import') {
+            return poolImport(
+                (string)($p['text'] ?? ''),
+                (string)($p['mode'] ?? 'muse_cookie'),
+                (string)($p['base_url'] ?? ''),
+                (int)($p['max_concurrency'] ?? 1),
+                $uid,
+                $isAdmin,
+                (string)($p['scope'] ?? ($isAdmin ? 'shared' : 'mine'))
+            );
+        }
+        if (in_array($op, ['pool_toggle', 'pool_reset', 'pool_delete', 'pool_check'], true)) {
+            $acc = poolGet($id);
+            check((bool)$acc, '号池账号不存在');
+            if (!$isAdmin) {
+                check((int)$acc['owner_id'] === $uid, '无权操作他人账号');
+            }
+            if ($op === 'pool_toggle') {
+                poolToggle($id, (bool)($p['enable'] ?? true));
+                return true;
+            }
+            if ($op === 'pool_reset') {
+                poolResetAccount($id);
+                return true;
+            }
+            if ($op === 'pool_delete') {
+                poolDelete($id);
+                return true;
+            }
+            check(!str_starts_with((string)$acc['mode'], 'model_'), '在线模型不参与号池测活，请通过实际生成验证');
+            return museCheckAccount($acc);
+        }
+        if ($op === 'pool_check_all') {
+            ensurePoolOwnerColumn();
+            $rows = $isAdmin
+                ? query("SELECT * FROM muse_accounts WHERE status<>'disabled' AND mode IN ('muse_cookie','muse_api') ORDER BY id ASC")->fetchAll()
+                : query("SELECT * FROM muse_accounts WHERE owner_id=? AND status<>'disabled' AND mode IN ('muse_cookie','muse_api') ORDER BY id ASC", $uid)->fetchAll();
+            $okCount = 0;
+            $failCount = 0;
+            foreach ($rows as $acc) {
+                $r = museCheckAccount($acc);
+                if (!empty($r['ok'])) $okCount++;
+                else $failCount++;
+            }
+            return ['checked' => count($rows), 'ok' => $okCount, 'failed' => $failCount];
+        }
+        check(false, '未知的号池操作');
+    }
+
+    // Admin-only job review & refund operations
+    if ($op === 'refund' || $op === 'job_retry' || $op === 'job_force_review') {
         check((bool)$u['admin'], '仅管理员可操作');
         if ($op === 'job_force_review') {
             beginWriteTransaction();
@@ -243,63 +300,21 @@ function api(array $p): mixed {
             refund($id, 'review', '管理员人工核对退款');
             return db()->commit();
         }
-        if ($op === 'job_retry') {
-            beginWriteTransaction();
-            $job = query("SELECT id,account_id FROM jobs WHERE id=? AND state='review'" . forUpdateSql(), $id)->fetch();
-            check((bool)$job, '仅待核对任务支持重新入队');
-            $keepAccount = false;
-            if (!empty($job['account_id'])) {
-                $acc = poolGet((int)$job['account_id']);
-                $keepAccount = $acc && str_starts_with((string)$acc['mode'], 'model_');
-            }
-            $ok = query(
-                "UPDATE jobs SET state='queued', account_id=?, remote=NULL, poll_started_at=NULL, error=NULL, attempts=0, updated=" . nowSql() . " WHERE id=? AND state='review'",
-                $keepAccount ? (int)$job['account_id'] : null,
-                $id
-            )->rowCount() === 1;
-            check($ok, '仅待核对任务支持重新入队');
-            return db()->commit();
+        beginWriteTransaction();
+        $job = query("SELECT id,account_id FROM jobs WHERE id=? AND state='review'" . forUpdateSql(), $id)->fetch();
+        check((bool)$job, '仅待核对任务支持重新入队');
+        $keepAccount = false;
+        if (!empty($job['account_id'])) {
+            $acc = poolGet((int)$job['account_id']);
+            $keepAccount = $acc && str_starts_with((string)$acc['mode'], 'model_');
         }
-        if ($op === 'pool_list') return poolList(true);
-        if ($op === 'pool_save') return ['id' => poolSave($p)];
-        if ($op === 'pool_import') {
-            return poolImport(
-                (string)($p['text'] ?? ''),
-                (string)($p['mode'] ?? 'muse_cookie'),
-                (string)($p['base_url'] ?? ''),
-                (int)($p['max_concurrency'] ?? 1)
-            );
-        }
-        if ($op === 'pool_toggle') {
-            poolToggle($id, (bool)($p['enable'] ?? true));
-            return true;
-        }
-        if ($op === 'pool_reset') {
-            poolResetAccount($id);
-            return true;
-        }
-        if ($op === 'pool_delete') {
-            poolDelete($id);
-            return true;
-        }
-        if ($op === 'pool_check') {
-            $acc = poolGet($id);
-            check((bool)$acc, '号池账号不存在');
-            check(!str_starts_with((string)$acc['mode'], 'model_'), '在线模型不参与号池测活，请通过实际生成验证');
-            return museCheckAccount($acc);
-        }
-        if ($op === 'pool_check_all') {
-            $rows = query("SELECT * FROM muse_accounts WHERE status<>'disabled' AND mode IN ('muse_cookie','muse_api') ORDER BY id ASC")->fetchAll();
-            $okCount = 0;
-            $failCount = 0;
-            foreach ($rows as $acc) {
-                $r = museCheckAccount($acc);
-                if (!empty($r['ok'])) $okCount++;
-                else $failCount++;
-            }
-            return ['checked' => count($rows), 'ok' => $okCount, 'failed' => $failCount];
-        }
-        check(false, '未知的号池操作');
+        $ok = query(
+            "UPDATE jobs SET state='queued', account_id=?, remote=NULL, poll_started_at=NULL, error=NULL, attempts=0, updated=" . nowSql() . " WHERE id=? AND state='review'",
+            $keepAccount ? (int)$job['account_id'] : null,
+            $id
+        )->rowCount() === 1;
+        check($ok, '仅待核对任务支持重新入队');
+        return db()->commit();
     }
 
     if ($op === 'load') {
@@ -348,13 +363,20 @@ function api(array $p): mixed {
             array_shift($steps);
             $reused = true;
         }
-        $withImage=false;
-        $mentions=[];
-        foreach ($steps as $step) {
-            if (imageAsset($uid,$step)) $withImage=true;
+        $useOwnPool = poolUserHasOwnAccount($uid);
+        $ownPoolUsed = false;
+        $withImage = false;
+        $mentions = [];
+        foreach ($steps as &$step) {
+            if ((int)($step['modelId'] ?? 0) === 0 && $useOwnPool) {
+                $step['cost'] = 0;
+                $ownPoolUsed = true;
+            }
+            if (imageAsset($uid, $step)) $withImage = true;
             $mentions += $step['mentionOnly'] ?? [];
         }
-        return ['cost' => array_sum(array_column($steps, 'cost')), 'reused_image' => $reused, 'with_image'=>$withImage, 'mentions'=>array_keys($mentions)];
+        unset($step);
+        return ['cost' => array_sum(array_column($steps, 'cost')), 'reused_image' => $reused, 'own_pool' => $ownPoolUsed, 'with_image' => $withImage, 'mentions' => array_keys($mentions)];
     }
 
     check($op === 'run' && preg_match('/^[a-f0-9-]{36}$/D', (string)($p['token'] ?? '')) === 1);
@@ -368,11 +390,20 @@ function api(array $p): mixed {
         $source = findReusableImageJob($uid, $id, $steps[0]);
         if ($source !== null) array_shift($steps);
     }
-    $source ??= imageAsset($uid,$steps[0]);
-    checkRoutes($steps);
+    $source ??= imageAsset($uid, $steps[0]);
+    checkRoutes($steps, $uid);
+    $useOwnPool = poolUserHasOwnAccount($uid);
+    foreach ($steps as &$step) {
+        if ((int)($step['modelId'] ?? 0) === 0 && $useOwnPool) {
+            $step['cost'] = 0;
+        }
+    }
+    unset($step);
     $cost = array_sum(array_column($steps, 'cost'));
     check($cost === (int)$p['cost'], '费用已变化，请刷新后重试');
-    check(query('UPDATE users SET balance=balance-? WHERE id=? AND balance>=?', $cost, $uid, $cost)->rowCount() === 1, '积分不足，请充值');
+    if ($cost > 0) {
+        check(query('UPDATE users SET balance=balance-? WHERE id=? AND balance>=?', $cost, $uid, $cost)->rowCount() === 1, '积分不足，请充值');
+    }
 
     foreach ($steps as $i => $n) {
         check(!query("SELECT id FROM jobs WHERE owner=? AND board=? AND node=? AND state IN ('queued','running','poll')", $uid, $id, $n['id'])->fetchColumn(), '节点正在执行');

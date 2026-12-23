@@ -1,13 +1,20 @@
 'use strict'
-// --- Admin Muse Account Pool Dashboard ---
+// --- Muse Account Pool Dashboard (Shared by Admin Panel & Personal User Pool) ---
 async function renderPool(){
+  const isAdmin=(typeof state==='undefined')?true:!!state?.user?.admin
   const data=await api('pool_list')
   const st=data.stats
   poolBody.replaceChildren()
 
+  const banner=el('div',{style:'margin:4px 0 12px;padding:10px 12px;border-radius:10px;background:rgba(108,182,255,.10);border:1px solid rgba(108,182,255,.24);font-size:12px;color:#cfe4ff;line-height:1.6'})
+  banner.textContent=isAdmin
+    ?'每个账号均记录归属者：标记为「公共号池」的账号供所有用户扣积分使用；用户自行添加的账号归属本人，仅本人免费使用（0 积分）。'
+    :'您添加的 Muse Cookie 仅归您本人使用，可添加多个账号并发轮询，使用自己的号生成完全免费（0 积分）；当您没有可用个人账号时，将自动使用公共号池并扣积分。'
+  poolBody.append(banner)
+
   const statsEl=el('div',{class:'stats'})
   for(const [label,val] of [
-    ['总账号',st.total],
+    [isAdmin?'总账号':'我的账号',st.total],
     ['活跃可用',st.active],
     ['冷却中',st.cooldown],
     ['检测未通过',st.invalid],
@@ -27,28 +34,38 @@ async function renderPool(){
   poolBody.append(tabs)
 
   if(poolTab==='form'){
-    const a=editingAcc||{id:0,name:'',mode:'muse_cookie',base_url:'https://muse.ai',proxy:'',max_concurrency:1}
+    const a=editingAcc||{id:0,name:'',mode:'muse_cookie',base_url:'https://muse.ai',proxy:'',max_concurrency:1,owner_id:isAdmin?0:1}
     const form=el('div',{class:'pool-form'})
     const grid=el('div',{class:'pool-grid'})
-    const nameIn=el('input',{placeholder:'账号名称，如 muse-01',value:a.name||''})
+    const nameIn=el('input',{placeholder:'账号名称，如 my-muse-01',value:a.name||''})
     const modeSel=el('select')
     modeSel.add(new Option('Muse Cookie 直连 (muse.ai)','muse_cookie'))
-    modeSel.add(new Option('HTTP API 节点 (OpenAI/muse2api)','muse_api'))
-    modeSel.value=a.mode||'muse_cookie'
+    if(isAdmin)modeSel.add(new Option('HTTP API 节点 (OpenAI/muse2api)','muse_api'))
+    modeSel.value=isAdmin?(a.mode||'muse_cookie'):'muse_cookie'
+    const scopeSel=el('select')
+    scopeSel.add(new Option('公共号池（扣积分共用）','shared'))
+    scopeSel.add(new Option('我的专属（免费不扣分）','mine'))
+    scopeSel.value=Number(a.owner_id)>0?'mine':'shared'
     const urlIn=el('input',{placeholder:'接口地址',value:a.base_url||'https://muse.ai'})
     const proxyIn=el('input',{placeholder:'代理(可选) http:// 或 socks5://',value:a.proxy||''})
-    const concIn=el('input',{type:'number',min:'1',max:'10',value:String(a.max_concurrency||1),placeholder:'单号最大并发'})
-    for(const [caption,input] of [['账号名称',nameIn],['接入方式',modeSel],['服务地址',urlIn],['代理（可选）',proxyIn],['单账号最大并发',concIn]]){
+    const concIn=el('input',{type:'number',min:'1',max:isAdmin?'10':'5',value:String(a.max_concurrency||1),placeholder:'单号最大并发'})
+
+    const fields=[['账号名称',nameIn]]
+    if(isAdmin){
+      fields.push(['归属范围',scopeSel],['接入方式',modeSel],['服务地址',urlIn])
+    }
+    fields.push(['代理（可选）',proxyIn],['单账号最大并发',concIn])
+    for(const [caption,input] of fields){
       const field=el('label',{},caption);field.append(input);grid.append(field)
     }
 
     const cookieIn=el('textarea',{rows:'4',placeholder:a.id?'留空则保持原 Cookie；粘贴 hatch_sess=...; hatch_vml=... 可更新':'粘贴 Muse 登录态 Cookie（包含 hatch_sess=...; hatch_vml=...）'})
     const keyIn=el('input',{type:'password',autocomplete:'new-password',placeholder:a.id?'留空则保持原 API Key':'输入 API Bearer Key'})
     const syncFields=()=>{
-      const isCookie=modeSel.value==='muse_cookie'
+      const isCookie=!isAdmin||modeSel.value==='muse_cookie'
       cookieIn.hidden=!isCookie
       keyIn.hidden=isCookie
-      if(!a.id) urlIn.value=isCookie?'https://muse.ai':'http://127.0.0.1:18610'
+      if(!a.id&&isAdmin) urlIn.value=isCookie?'https://muse.ai':'http://127.0.0.1:18610'
     }
     modeSel.onchange=syncFields
     syncFields()
@@ -58,10 +75,11 @@ async function renderPool(){
       await api('pool_save',{
         id:a.id||0,
         name:nameIn.value,
-        mode:modeSel.value,
-        base_url:urlIn.value,
+        mode:isAdmin?modeSel.value:'muse_cookie',
+        scope:isAdmin?scopeSel.value:'mine',
+        base_url:isAdmin?urlIn.value:'https://muse.ai',
         cookie:cookieIn.value,
-        api_key:keyIn.value,
+        api_key:isAdmin?keyIn.value:'',
         proxy:proxyIn.value,
         max_concurrency:Number(concIn.value||1),
       })
@@ -80,16 +98,32 @@ async function renderPool(){
     const row=el('div',{class:'pool-grid'})
     const modeSel=el('select')
     modeSel.add(new Option('Muse Cookie 批量导入','muse_cookie'))
-    modeSel.add(new Option('HTTP API 节点批量导入','muse_api'))
+    if(isAdmin)modeSel.add(new Option('HTTP API 节点批量导入','muse_api'))
+    const scopeSel=el('select')
+    scopeSel.add(new Option('导入到公共号池（扣积分）','shared'))
+    scopeSel.add(new Option('导入为我的专属（免费）','mine'))
     const urlIn=el('input',{placeholder:'默认 Base URL',value:'https://muse.ai'})
-    const concIn=el('input',{type:'number',min:'1',max:'10',value:'1'})
+    const concIn=el('input',{type:'number',min:'1',max:isAdmin?'10':'5',value:'1'})
     modeSel.onchange=()=>{urlIn.value=modeSel.value==='muse_cookie'?'https://muse.ai':'http://127.0.0.1:18610'}
-    row.append(modeSel,urlIn,concIn)
-    const tip=el('small',{},'每行一条（# 开头忽略）。Cookie 模式支持：名称 | hatch_sess=...; hatch_vml=... | 代理(可选)，或直接每行一条 Cookie。API 模式支持：名称 | URL | Key | 代理(可选)。')
+    if(isAdmin){
+      row.append(scopeSel,modeSel,urlIn,concIn)
+    }else{
+      const fConc=el('label',{},'单号最大并发');fConc.append(concIn)
+      row.append(fConc)
+    }
+    const tip=el('small',{},isAdmin
+      ?'每行一条（# 开头忽略）。Cookie 模式支持：名称 | hatch_sess=...; hatch_vml=... | 代理(可选)，或直接每行一条 Cookie。API 模式支持：名称 | URL | Key | 代理(可选)。'
+      :'每行一条（# 开头忽略），支持直接每行粘贴一条 Muse Cookie，或写为：名称 | hatch_sess=...; hatch_vml=... | 代理(可选)。')
     const ta=el('textarea',{rows:'7',placeholder:'acc-01 | hatch_sess=xxx; hatch_vml=yyy\nacc-02 | hatch_sess=aaa; hatch_vml=bbb | http://127.0.0.1:7890'})
     const actions=el('div',{class:'row'})
     btn(actions,'开始批量导入',async()=>{
-      const res=await api('pool_import',{text:ta.value,mode:modeSel.value,base_url:urlIn.value,max_concurrency:Number(concIn.value||1)})
+      const res=await api('pool_import',{
+        text:ta.value,
+        mode:isAdmin?modeSel.value:'muse_cookie',
+        scope:isAdmin?scopeSel.value:'mine',
+        base_url:isAdmin?urlIn.value:'https://muse.ai',
+        max_concurrency:Number(concIn.value||1),
+      })
       let msg=`导入完成：新增 ${res.imported}，更新 ${res.updated}`
       if(res.errors?.length) msg+=`，失败 ${res.errors.length}（${res.errors[0]}）`
       toast(msg)
@@ -102,17 +136,27 @@ async function renderPool(){
   }
 
   if(!data.accounts.length){
-    poolBody.append(el('small',{},'号池为空，请点击「＋ 添加账号」或「批量导入」录入 Muse 账号 Cookie。'))
+    poolBody.append(el('small',{},isAdmin
+      ?'号池为空，请点击「＋ 添加账号」或「批量导入」录入 Muse 账号 Cookie。'
+      :'您尚未添加自己的 Muse Cookie，点击「＋ 添加账号」或「批量导入」后即可免费生成，不扣积分。'))
     return
   }
   const table=el('table',{class:'pool-table'})
-  table.innerHTML='<thead><tr><th>账号 / 模式</th><th>状态</th><th>凭据与代理</th><th>并发</th><th>成功/失败</th><th>最近错误 / 测活</th><th>操作</th></tr></thead><tbody></tbody>'
+  table.innerHTML='<thead><tr><th>账号 / 归属</th><th>状态</th><th>凭据与代理</th><th>并发</th><th>成功/失败</th><th>最近错误 / 测活</th><th>操作</th></tr></thead><tbody></tbody>'
   const tbody=table.querySelector('tbody')
   for(const a of data.accounts){
     const tr=document.createElement('tr')
     const tdName=document.createElement('td')
-    tdName.append(el('b',{},a.name),el('div',{},''))
-    tdName.lastChild.append(el('span',{class:'tag'},a.mode==='muse_cookie'?'Cookie直连':a.mode.startsWith('model_')?'在线模型':'HTTP API'))
+    tdName.append(el('b',{},a.name))
+    const tagsRow=el('div')
+    tagsRow.append(el('span',{class:'tag'},a.mode==='muse_cookie'?'Cookie直连':a.mode.startsWith('model_')?'在线模型':'HTTP API'))
+    if(!a.mode.startsWith('model_')){
+      const ownerTag=Number(a.owner_id)>0
+        ?(isAdmin?(a.owner_name?`专属: ${a.owner_name}`:`专属 #${a.owner_id}`):'我的专属 · 免费')
+        :'公共号池'
+      tagsRow.append(el('span',{class:'tag',style:Number(a.owner_id)>0?'background:rgba(74,222,128,.16);color:#86efac':''},ownerTag))
+    }
+    tdName.append(tagsRow)
 
     const tdStatus=document.createElement('td')
     tdStatus.append(el('span',{class:'badge b-'+a.status},a.status==='invalid'?'检测未通过':statusText[a.status]||a.status))
@@ -169,4 +213,3 @@ async function renderPool(){
   wrap.append(table)
   poolBody.append(wrap)
 }
-
