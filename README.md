@@ -4,7 +4,7 @@
 
 把一段文字变成关键帧，再把关键帧接到视频模型。Muse Workflow 将提示词、模型、素材和生成结果放在同一张画布上，支持自己部署，也提供独立的管理后台。
 
-[本地启动](#本地启动) · [导入示例](#海岸日记) · [管理后台](#管理后台) · [部署](#部署) · [常见问题](#常见问题) · [许可](#许可)
+[本地启动](#本地启动) · [导入示例](#海岸日记) · [管理后台](#管理后台) · [部署](#部署) · [常见问题](#常见问题) · [许可](#许可) · [交流加群](#交流与加群)
 
 ![ComfyUI 风格工作流画布，支持双尺度网格、流光动效连线与右侧真实节点样式微缩地图](docs/screenshots/workspace.jpg)
 
@@ -149,3 +149,26 @@ Remove-Item Env:DB_DSN
 
 - [PHPMailer](backend/PHPMailer/LICENSE) · LGPL 2.1，包含 PHPMailer、SMTP 和 Exception 类。
 - [QRCode.js](frontend/QRCode-LICENSE.txt) · MIT，见 frontend/qr.js。
+
+## 交流与加群
+
+欢迎加入 **AI 交流学习群**，一起交流 Muse Workflow 部署、ComfyUI 工作流与自动化实践。
+
+<div align="center">
+
+<table>
+<tr>
+<td align="center" width="50%">
+<strong>添加微信 · 备注「github」</strong><br/>
+<img src="https://raw.githubusercontent.com/liudali333/liudali333/main/images/wechat-qr.png" width="180" alt="Daly个人微信二维码" />
+</td>
+<td align="center" width="50%">
+<strong>微信群二维码 · 扫码进群</strong><br/>
+<img src="https://raw.githubusercontent.com/liudali333/liudali333/main/images/group-wechat-qr.png" width="180" alt="AI交流学习微信群二维码" />
+</td>
+</tr>
+</table>
+
+<sub>欢迎加入，一起交流 AI、分享资源、共同学习。</sub>
+
+</div>
