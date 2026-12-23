@@ -1,5 +1,7 @@
 # Muse Workflow
 
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)
+
 把一段文字变成关键帧，再把关键帧接到视频模型。Muse Workflow 将提示词、模型、素材和生成结果放在同一张画布上，支持自己部署，也提供独立的管理后台。
 
 [本地启动](#本地启动) · [导入示例](#海岸日记) · [管理后台](#管理后台) · [部署](#部署) · [常见问题](#常见问题) · [许可](#许可)
@@ -140,7 +142,7 @@ Remove-Item Env:DB_DSN
 
 ## 许可
 
-项目原创部分使用 [MITNC-1.0](https://github.com/the-shop/mitnc)，具体排除范围以 [LICENSE](LICENSE) 为准。以下第三方代码保留各自许可，不适用本项目附加限制。
+项目原创部分使用 [MITNC-1.0](https://github.com/the-shop/mitnc)（并已接入 [declauded](https://github.com/delip/declauded) 声明，站点通过 [frontend/robots.txt](frontend/robots.txt) 屏蔽 Anthropic 爬虫），具体排除范围以 [LICENSE](LICENSE) 为准。以下第三方代码保留各自许可，不适用本项目附加限制。
 
 - [PHPMailer](backend/PHPMailer/LICENSE) · LGPL 2.1，包含 PHPMailer、SMTP 和 Exception 类。
 - [QRCode.js](frontend/QRCode-LICENSE.txt) · MIT，见 frontend/qr.js。
