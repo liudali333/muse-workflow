@@ -113,12 +113,14 @@ function lines(){
   scheduleMap()
   const svg=$('#stage svg')
   if(!svg)return
+  const ns=svg.namespaceURI
   const nodeMap=new Map(nodes.map(n=>[n.id,n]))
   const dims=new Map()
   for(const n of nodes){
     const c=cardOf(n)
     if(c)dims.set(n.id,{w:c.offsetWidth,h:c.offsetHeight})
   }
+  const runningNodes=new Set((state?.jobs||[]).filter(j=>['queued','running','poll'].includes(j.state)).map(j=>j.node))
   const frag=document.createDocumentFragment()
   for(const n of nodes){
     const nd=dims.get(n.id)
@@ -126,14 +128,30 @@ function lines(){
     for(const source of inputs(n)){
       const a=nodeMap.get(source),ad=dims.get(source)
       if(!a||!ad)continue
-      const p=document.createElementNS(svg.namespaceURI,'path')
       const signal=signalOf(a)
+      const color=portColors[signal]||'#7c8aa5'
       const start=a.x+ad.w,dy=a.y+ad.h/2,y=n.y+nd.h/2+portOffset(n,signal)
-      const d=Math.max(45,Math.abs(start-n.x)*.45)
-      p.setAttribute('d',`M${start} ${dy} C${start+d} ${dy} ${n.x-d} ${y} ${n.x} ${y}`)
-      p.setAttribute('stroke',portColors[signal]||'#888')
-      p.setAttribute('opacity',selected.size&&!selected.has(n.id)&&!selected.has(a.id)?'.1':'.55')
-      frag.append(p)
+      const d=Math.max(54,Math.abs(start-n.x)*.48)
+      const pathD=`M${start} ${dy} C${start+d} ${dy} ${n.x-d} ${y} ${n.x} ${y}`
+      const active=selected.has(n.id)||selected.has(a.id)
+      const running=runningNodes.has(n.id)||runningNodes.has(a.id)
+      const dim=selected.size>0&&!active&&!running
+      const g=document.createElementNS(ns,'g')
+      g.setAttribute('class','wire'+(running?' wire-running':'')+(active?' wire-active':'')+(dim?' wire-dim':''))
+      g.style.color=color
+      const casing=document.createElementNS(ns,'path')
+      casing.setAttribute('class','wire-casing')
+      casing.setAttribute('d',pathD)
+      const core=document.createElementNS(ns,'path')
+      core.setAttribute('class','wire-core')
+      core.setAttribute('stroke',color)
+      core.setAttribute('d',pathD)
+      const flow=document.createElementNS(ns,'path')
+      flow.setAttribute('class','wire-flow')
+      flow.setAttribute('stroke','#ffffff')
+      flow.setAttribute('d',pathD)
+      g.append(casing,core,flow)
+      frag.append(g)
     }
   }
   svg.replaceChildren(frag)
@@ -194,9 +212,19 @@ function draw(){
 }
 function results(){
   syncFrames();syncTextResults();renderJobs();scheduleMap();renderOutputs()
+  let stateChanged=false
   for(const n of nodes){
+    const card=cardOf(n)
     const f=$('#'+n.id+' footer')
     const j=state?.jobs.find(j=>j.node===n.id)
+    if(card){
+      const nextSt=j?j.state:''
+      if((card.dataset.jobState||'')!==nextSt){
+        if(nextSt)card.dataset.jobState=nextSt
+        else delete card.dataset.jobState
+        stateChanged=true
+      }
+    }
     if(!f)continue
     if(!j){if(f.dataset.key){f.dataset.key='';f.replaceChildren()}continue}
     const key=[j.id,j.state,j.attempts||0,j.error||'',j.account_name||'',j.local_media||'',j.state==='queued'?(state.worker_alive?'1':'0'):''].join('|')
@@ -228,6 +256,7 @@ function results(){
       const mediaUrl=apiUrl('api.php?media='+j.id)
       const m=document.createElement(j.kind==='image'?'img':'video')
       if(j.kind==='video'){m.controls=true;m.preload='metadata'}
+      else m.onload=()=>scheduleMap()
       m.src=mediaUrl
       m.onerror=()=>toast('媒体读取失败，资源可能已过期')
       f.append(m)
@@ -235,6 +264,7 @@ function results(){
       f.append(dl)
     }
   }
+  if(stateChanged)scheduleLines()
 }
 let pollTimer, failures=0, polling=false, fullRefreshes=0
 function schedulePoll(){

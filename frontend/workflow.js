@@ -4,6 +4,26 @@ let mapFrame=0,projection,jobTab='all'
 function scheduleMap(){
   if(!mapFrame)mapFrame=requestAnimationFrame(drawMap)
 }
+function roundRectPath(c,x,y,w,h,r){
+  r=Math.min(r,w/2,h/2)
+  c.beginPath()
+  c.moveTo(x+r,y)
+  c.arcTo(x+w,y,x+w,y+h,r)
+  c.arcTo(x+w,y+h,x,y+h,r)
+  c.arcTo(x,y+h,x,y,r)
+  c.arcTo(x,y,x+w,y,r)
+  c.closePath()
+}
+function mapHeaderColor(n){
+  if(n.heading)return '#2a5678'
+  if(n.kind==='image')return '#234a6e'
+  if(n.kind==='video')return '#1d4d45'
+  if(n.kind==='text')return '#4a3d27'
+  if(n.kind==='output')return '#214c33'
+  if(n.kind==='tailFrame')return '#363366'
+  if(n.kind.startsWith('load'))return '#3d2d61'
+  return '#313746'
+}
 function drawMap(){
   mapFrame=0
   const w=mini.clientWidth,h=mini.clientHeight,r=devicePixelRatio||1
@@ -11,30 +31,162 @@ function drawMap(){
   mini.width=w*r;mini.height=h*r
   const c=mini.getContext('2d')
   c.scale(r,r)
-  const blocks=nodes.map(n=>({n,x:n.x,y:n.y,w:cardOf(n).offsetWidth,h:cardOf(n).offsetHeight}))
+  const blocks=nodes.map((n,idx)=>{
+    const card=cardOf(n)
+    return {n,idx,card,x:n.x,y:n.y,w:card.offsetWidth,h:card.offsetHeight}
+  })
   projection=null
   if(!blocks.length){
-    c.fillStyle='#9299a7';c.textAlign='center';c.fillText('添加节点后可定位',w/2,h/2);return
+    c.fillStyle='#8b95a7';c.font='12px system-ui';c.textAlign='center';c.fillText('添加节点后可预览与定位',w/2,h/2);return
   }
-  const l=Math.min(...blocks.map(b=>b.x)),t=Math.min(...blocks.map(b=>b.y))
-  const dx=Math.max(...blocks.map(b=>b.x+b.w))-l,dy=Math.max(...blocks.map(b=>b.y+b.h))-t
-  const k=Math.min((w-24)/dx,(h-20)/dy,.35),ox=(w-dx*k)/2-l*k,oy=(h-dy*k)/2-t*k
+  const jobByNode=new Map()
+  for(const j of (state?.jobs||[]))if(!jobByNode.has(j.node))jobByNode.set(j.node,j)
+  const l=Math.min(...blocks.map(b=>b.x))-40,t=Math.min(...blocks.map(b=>b.y))-40
+  const dx=Math.max(...blocks.map(b=>b.x+b.w))+40-l,dy=Math.max(...blocks.map(b=>b.y+b.h))+40-t
+  const k=Math.min((w-16)/dx,(h-16)/dy,.32),ox=(w-dx*k)/2-l*k,oy=(h-dy*k)/2-t*k
   projection={blocks,k,ox,oy}
+  c.save()
   c.translate(ox,oy);c.scale(k,k)
-  c.strokeStyle='#445663';c.lineWidth=1/k
-  for(const b of blocks)for(const key of inputs(b.n)){
-    const a=blocks.find(v=>v.n.id===key)
-    if(!a)continue
-    c.strokeStyle=portColors[signalOf(a.n)]||'#445663'
-    c.beginPath();c.moveTo(a.x+a.w,a.y+a.h/2);c.lineTo(b.x,b.y+b.h/2);c.stroke()
-  }
+
+  // 1. Draw smooth Bezier cables matching main canvas ports
+  const byId=new Map(blocks.map(b=>[b.n.id,b]))
   for(const b of blocks){
-    c.fillStyle=selected.has(b.n.id)?'#fff':({image:'#6cb8dc',video:'#65c6a7',audio:'#cd96c9',subject:'#e2b271'})[b.n.kind]||'#888cad'
-    c.fillRect(b.x,b.y,b.w,b.h)
+    for(const key of inputs(b.n)){
+      const a=byId.get(key)
+      if(!a)continue
+      const sig=signalOf(a.n)
+      const col=portColors[sig]||'#6cb6ff'
+      const sx=a.x+a.w,sy=a.y+a.h/2
+      const ex=b.x,ey=b.y+b.h/2+portOffset(b.n,sig)
+      const bend=Math.max(50,Math.abs(sx-ex)*.46)
+      const hi=selected.has(b.n.id)||selected.has(a.n.id)
+      c.save()
+      c.globalAlpha=selected.size&&!hi?.22:.88
+      c.strokeStyle='#090b10'
+      c.lineWidth=Math.max(3/k,6)
+      c.beginPath();c.moveTo(sx,sy);c.bezierCurveTo(sx+bend,sy,ex-bend,ey,ex,ey);c.stroke()
+      c.strokeStyle=col
+      c.lineWidth=Math.max(1.5/k,3)
+      c.beginPath();c.moveTo(sx,sy);c.bezierCurveTo(sx+bend,sy,ex-bend,ey,ex,ey);c.stroke()
+      c.restore()
+    }
   }
-  c.strokeStyle='#95ddff';c.fillStyle='#6cb8dc1a';c.lineWidth=1.5/k
-  const box=[-panX/z,-panY/z,board.clientWidth/z,board.clientHeight/z]
-  c.fillRect(...box);c.strokeRect(...box)
+
+  // 2. Draw realistic miniature ComfyUI node cards
+  for(const b of blocks){
+    const {n,card,x,y,w:bw,h:bh}=b
+    const job=jobByNode.get(n.id)
+    const isSel=selected.has(n.id)
+    const isRun=job&&['queued','running','poll'].includes(job.state)
+    const rad=12
+
+    // Card body
+    roundRectPath(c,x,y,bw,bh,rad)
+    c.fillStyle=n.heading?'#1e364d':'#1f232c'
+    c.fill()
+
+    // Colored ComfyUI header strip
+    const headH=Math.min(34,bh)
+    c.save()
+    roundRectPath(c,x,y,bw,bh,rad)
+    c.clip()
+    c.fillStyle=mapHeaderColor(n)
+    c.fillRect(x,y,bw,headH)
+    c.fillStyle='rgba(0,0,0,.35)'
+    c.fillRect(x,y+headH-1,bw,1.5)
+
+    // Header status LED + title skeleton bar
+    const ledColor=isRun?'#38bdf8':job?.state==='done'?'#4ade80':(job?.state==='failed'||job?.state==='review')?'#f87171':'#788296'
+    c.fillStyle=ledColor
+    c.beginPath();c.arc(x+16,y+headH/2,5,0,Math.PI*2);c.fill()
+    c.fillStyle='rgba(235,242,255,.72)'
+    roundRectPath(c,x+29,y+headH/2-4,Math.min(bw-52,118),8,4)
+    c.fill()
+
+    // Miniature real content preview inside node body
+    const bodyY=y+headH+10,bodyH=bh-headH-20,bodyX=x+12,bodyW=bw-24
+    if(!n.heading&&bodyH>16){
+      const img=card?.querySelector('img')
+      const vid=card?.querySelector('video')
+      if(img&&img.complete&&img.naturalWidth>0){
+        const boxH=Math.min(bodyH,150)
+        roundRectPath(c,bodyX,bodyY,bodyW,boxH,8)
+        c.fillStyle='#0d1016';c.fill()
+        c.save();c.clip()
+        const ratio=Math.min(bodyW/img.naturalWidth,boxH/img.naturalHeight)
+        const iw=img.naturalWidth*ratio,ih=img.naturalHeight*ratio
+        c.drawImage(img,bodyX+(bodyW-iw)/2,bodyY+(boxH-ih)/2,iw,ih)
+        c.restore()
+      }else if(vid){
+        const boxH=Math.min(bodyH,130)
+        roundRectPath(c,bodyX,bodyY,bodyW,boxH,8)
+        c.fillStyle='#101520';c.fill()
+        c.fillStyle='rgba(108,182,255,.75)'
+        const cx=bodyX+bodyW/2,cy=bodyY+boxH/2,s=Math.min(18,boxH*.26)
+        c.beginPath();c.moveTo(cx-s*.6,cy-s);c.lineTo(cx+s,cy);c.lineTo(cx-s*.6,cy+s);c.closePath();c.fill()
+      }else if(n.kind==='text'||n.text){
+        // Textarea inset box + prompt skeleton lines
+        const boxH=Math.min(bodyH,96)
+        roundRectPath(c,bodyX,bodyY,bodyW,boxH,7)
+        c.fillStyle='#14171f';c.fill()
+        c.fillStyle='rgba(195,208,230,.32)'
+        const lineCount=Math.min(4,Math.max(2,Math.floor((boxH-12)/18)))
+        for(let i=0;i<lineCount;i++){
+          const lw=i===lineCount-1?bodyW*.58:bodyW*.84
+          roundRectPath(c,bodyX+10,bodyY+12+i*18,lw,7,3)
+          c.fill()
+        }
+      }else{
+        // Model node parameter widget pills + CTA bar
+        c.fillStyle='#14171f'
+        roundRectPath(c,bodyX,bodyY,bodyW,22,6);c.fill()
+        if(bodyH>46){
+          roundRectPath(c,bodyX,bodyY+30,bodyW*.44,22,6);c.fill()
+          c.fillStyle='rgba(124,182,255,.65)'
+          roundRectPath(c,bodyX+bodyW*.5,bodyY+30,bodyW*.5,22,6);c.fill()
+        }
+      }
+    }
+    c.restore()
+
+    // Crisp node outline
+    roundRectPath(c,x,y,bw,bh,rad)
+    c.strokeStyle=isSel?'#7ec3ff':isRun?'#4ade80':'#3b4252'
+    c.lineWidth=(isSel||isRun?2.4:1.2)/k
+    c.stroke()
+
+    // Miniature colored input/output port sockets
+    const pr=Math.max(3/k,6)
+    for(const type of inlets(n)){
+      const py=y+bh/2+portOffset(n,type)
+      c.fillStyle='#0c0f15';c.beginPath();c.arc(x,py,pr+1.2/k,0,Math.PI*2);c.fill()
+      c.fillStyle=portColors[type]||'#6cb6ff';c.beginPath();c.arc(x,py,pr,0,Math.PI*2);c.fill()
+    }
+    const outType=signalOf(n)
+    if(outType){
+      const py=y+bh/2
+      c.fillStyle='#0c0f15';c.beginPath();c.arc(x+bw,py,pr+1.2/k,0,Math.PI*2);c.fill()
+      c.fillStyle=portColors[outType]||'#6cb6ff';c.beginPath();c.arc(x+bw,py,pr,0,Math.PI*2);c.fill()
+    }
+  }
+
+  // 3. ComfyUI camera viewport frame with corner accents
+  const vx=-panX/z,vy=-panY/z,vw=board.clientWidth/z,vh=board.clientHeight/z
+  c.fillStyle='rgba(108,182,255,.09)'
+  c.fillRect(vx,vy,vw,vh)
+  c.strokeStyle='rgba(126,195,255,.85)'
+  c.lineWidth=1.5/k
+  c.strokeRect(vx,vy,vw,vh)
+  const tick=Math.min(18/k,vw*.18,vh*.18)
+  c.strokeStyle='#ffffff'
+  c.lineWidth=2.2/k
+  c.beginPath()
+  c.moveTo(vx,vy+tick);c.lineTo(vx,vy);c.lineTo(vx+tick,vy)
+  c.moveTo(vx+vw-tick,vy);c.lineTo(vx+vw,vy);c.lineTo(vx+vw,vy+tick)
+  c.moveTo(vx,vy+vh-tick);c.lineTo(vx,vy+vh);c.lineTo(vx+tick,vy+vh)
+  c.moveTo(vx+vw-tick,vy+vh);c.lineTo(vx+vw,vy+vh);c.lineTo(vx+vw,vy+vh-tick)
+  c.stroke()
+  c.restore()
 }
 function toggleRail(show){
   $('#rail').hidden=!show

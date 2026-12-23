@@ -13,8 +13,9 @@ function place(n){
 function paintView(){
   scheduleMap()
   stage.style.transform=`translate(${panX}px,${panY}px) scale(${z})`
-  board.style.backgroundSize=24*z+'px '+24*z+'px'
-  board.style.backgroundPosition=panX+'px '+panY+'px'
+  const g=24*z,G=120*z
+  board.style.backgroundSize=`${g}px ${g}px, ${g}px ${g}px, ${G}px ${G}px, ${G}px ${G}px`
+  board.style.backgroundPosition=`${panX}px ${panY}px`
   $('#scale').textContent=Math.round(z*100)+'%'
 }
 function fitView(){
@@ -125,6 +126,7 @@ board.onpointerdown=e=>{
 }
 function wire(e,n){
   const out=e.currentTarget,svg=$('#stage svg'),p=document.createElementNS(svg.namespaceURI,'path')
+  p.setAttribute('class','wire-draft')
   p.setAttribute('stroke',portColors[signalOf(n)])
   highlightPorts(signalOf(n))
   svg.append(p)
