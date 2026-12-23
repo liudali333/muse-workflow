@@ -50,6 +50,17 @@
         <input type="email" name="to" required placeholder="测试收件邮箱"><button>使用已保存配置发送测试邮件</button>
       </form>
     </div>
+    <div id="pricing" hidden>
+      <form id="pricingForm" class="panel" method="post" style="display:grid;gap:14px;max-width:720px;padding:24px">
+        <div class="row" style="justify-content:space-between">
+          <b>微信充值档位设置</b>
+          <button type="button" id="addTier">＋ 添加档位</button>
+        </div>
+        <small>支持 1–12 个档位；金额支持两位小数（可加 0.01 元用于线上测通），保存后用户端充值弹窗立即生效。</small>
+        <div id="tierRows" style="display:grid;gap:10px"></div>
+        <div class="row"><button class="go">保存充值套餐</button></div>
+      </form>
+    </div>
     <div id="dashboard" hidden></div>
     <section id="listing" class="panel" hidden>
       <form id="searchForm" class="row">
@@ -81,5 +92,5 @@
 </dialog>
 <div id="toast" role="status"></div>
 <script src="../pool-ui.js?v=glass1"></script>
-<script src="admin.js?v=glass1"></script>
+<script src="admin.js?v=glass2"></script>
 </body></html>

@@ -13,6 +13,16 @@ function toast(msg){
   $('#toast').textContent=msg
   timer=setTimeout(()=>$('#toast').textContent='',4500)
 }
+function modalNote(msg,ok=false){
+  const box=$('#modalNote')
+  if(!box)return
+  if(!msg){box.hidden=true;box.textContent='';return}
+  box.textContent=msg
+  box.style.background=ok?'#1d3d30':'#442330'
+  box.style.borderColor=ok?'#357a5c':'#8a3a52'
+  box.style.color=ok?'#b8f5d6':'#ffd2dc'
+  box.hidden=false
+}
 const activeHandlers=new WeakSet()
 function safe(fn){return async e=>{
   const target=e?.currentTarget
@@ -23,6 +33,7 @@ function safe(fn){return async e=>{
   }
   try{await fn(e)}catch(err){
     if($('#auth').open) $('#error').textContent=err.message
+    else if($('#modal')?.open) modalNote(err.message)
     else toast(err.message)
   }finally{
     if(target instanceof HTMLButtonElement){
@@ -70,6 +81,7 @@ function btn(parent,text,fn,cls=''){
 }
 function modal(title){
   side.replaceChildren()
+  modalNote('')
   $('#heading').textContent=title
   $('#modal').showModal()
 }
@@ -251,7 +263,7 @@ async function refresh(compact=false){
     rememberWorkspace();exitingFlow=true;location.reload();return
   }
   if(!v&&state)rememberWorkspace()
-  if(compact && v && state){v.models=state.models;v.boards=state.boards;v.review=state.review}
+  if(compact && v && state){v.models=state.models;v.boards=state.boards;v.review=state.review;v.pay_tiers=state.pay_tiers}
   state=v
   if(!v){if(!$('#auth').open)$('#auth').showModal();return}
   $('#library').hidden=!v.user.admin||!v.review?.length
@@ -334,15 +346,53 @@ $('#library').onclick=safe(async()=>{
     }
   }
 })
+let payPollTimer=0
+function stopPayPoll(){clearInterval(payPollTimer);payPollTimer=0}
 $('#pay').onclick=()=>{
+  stopPayPoll()
   modal('微信扫码充值')
-  for(const yuan of [10,50,100])btn(side,yuan+' 元 · '+yuan*10+' 积分',async()=>{
-    const url=await api('pay',{yuan})
-    side.textContent='微信扫一扫支付 '+yuan+' 元，到账后余额自动更新'
-    const q=document.createElement('div');q.id='qr';side.append(q)
-    new QRCode(q,{text:url,width:190,height:190})
-  })
+  const tiers=(state?.pay_tiers&&state.pay_tiers.length)?state.pay_tiers:[
+    {yuan:10,points:100,label:''},
+    {yuan:50,points:500,label:''},
+    {yuan:100,points:1000,label:''},
+  ]
+  for(const t of tiers){
+    const title=t.yuan+' 元 · '+t.points+' 积分'+(t.label?' · '+t.label:'')
+    btn(side,title,async()=>{
+      modalNote('')
+      const res=await api('pay',{yuan:t.yuan})
+      const url=typeof res==='string'?res:res.code_url
+      const order=typeof res==='string'?'':(res.order||'')
+      side.replaceChildren()
+      side.append(el('div',{},'微信扫一扫支付 '+t.yuan+' 元（到账 '+t.points+' 积分），支付后余额自动更新'))
+      if(order)side.append(el('small',{},'订单号：'+order))
+      const q=document.createElement('div');q.id='qr';side.append(q)
+      new QRCode(q,{text:url,width:190,height:190})
+      if(order){
+        const checkOrder=async(manual=false)=>{
+          try{
+            const st=await api('pay_status',{order})
+            if(st.paid){
+              stopPayPoll()
+              $('#modal').close()
+              toast('充值成功，已到账 '+st.points+' 积分')
+              await refresh()
+            }else if(manual){
+              modalNote('订单暂未支付（'+st.trade_state+'），请稍候再试')
+            }
+          }catch(err){if(manual)modalNote(err.message)}
+        }
+        btn(side,'我已支付，立即查询',()=>checkOrder(true),'go')
+        stopPayPoll()
+        payPollTimer=setInterval(()=>{
+          if(!$('#modal').open){stopPayPoll();return}
+          checkOrder(false)
+        },3500)
+      }
+    })
+  }
 }
+$('#modal').onclose=stopPayPoll
 $('#close').onclick=()=>$('#modal').close()
 $('#save').onclick=safe(async()=>{await save();toast('已保存')})
 $('#exit').onclick=safe(async()=>{guardFlow();if(unsavedFlows()&&!confirm('退出将丢失所有标签中未保存的修改，确定退出？'))return;await api('logout');clearWorkspace();location.reload()})

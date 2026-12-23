@@ -4,12 +4,13 @@ const money=cents=>'¥'+(Number(cents)/100).toLocaleString('zh-CN',{minimumFract
 const num=n=>Number(n).toLocaleString('zh-CN')
 let poolTab='list',editingAcc=null,section='home',page=1,epoch=0,toastTimer,creditUser,creditToken
 const statusText={active:'活跃',cooldown:'冷却',invalid:'失效',disabled:'停用'}
-const titles={home:'运营概览',users:'用户与充值',orders:'微信订单',history:'积分调整记录',pool:'Muse 账号池',jobs:'生成任务',mail:'发件邮箱'}
+const titles={home:'运营概览',users:'用户与充值',orders:'微信订单',pricing:'充值套餐',history:'积分调整记录',pool:'Muse 账号池',jobs:'生成任务',mail:'发件邮箱'}
 const icons={
   mail:'M2 4h20v16H2z M2 5l10 8L22 5',
   home:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   users:'M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M3 21v-2a7 5 0 0 1 14 0v2 M20 9v6 M17 12h6',
   orders:'M5 3h14v18l-3-2-4 2-4-2-3 2z M9 8h6 M9 12h4',
+  pricing:'M12 2v20 M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6',
   history:'M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5 M12 7v5l4 2',
   pool:'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0 M3 6v12a9 3 0 0 0 18 0V6 M3 12a9 3 0 0 0 18 0',
   jobs:'M3 4h18v16H3z M10 8l6 4-6 4z'
@@ -100,7 +101,15 @@ function renderList(d){
     btn(actions,'订单',()=>navigate('orders','','#'+u.id),'sm')
     return [u.id,u.name,Number(u.admin)?badge('管理员','active'):badge('用户'),num(u.balance),actions]
   }))
-  if(section==='orders')table(dest,['用户','订单号','金额','积分','状态','微信交易号','到账时间'],d.rows.map(o=>[person(o),o.id,money(o.amount),num(o.points),o.paid?badge('已支付','active'):badge('未到账','cooldown'),o.trade,o.paid]))
+  if(section==='orders')table(dest,['用户','订单号','金额','积分','状态','微信交易号','到账时间','操作'],d.rows.map(o=>{
+    const op=el('div',{class:'row'})
+    if(!o.paid)btn(op,'查单补单',async()=>{
+      const st=await api('admin_order_sync',{order:o.id})
+      toast(st.paid?'订单已补单入账 '+st.points+' 积分':'微信侧状态：'+st.trade_state)
+      await refresh()
+    },'sm go')
+    return [person(o),o.id,money(o.amount),num(o.points),o.paid?badge('已支付','active'):badge('未到账','cooldown'),o.trade,o.paid,op]
+  }))
   if(section==='history')table(dest,['操作时间','用户','变动积分','调整前','调整后','操作人','说明'],d.rows.map(l=>[l.created_at,person(l),el('b',{class:l.delta>0?'plus':'minus'},(l.delta>0?'+':'')+num(l.delta)),num(l.old_balance),num(l.new_balance),l.operator_name,l.reason]))
   if(section==='jobs')table(dest,['任务','用户','类型','进度','积分','账号','提交时间','详情'],d.rows.map(j=>{
     const details=el('div',{class:'row',style:'min-width:160px;white-space:normal;overflow-wrap:anywhere'})
@@ -141,6 +150,11 @@ async function refresh(){
     if(ticket===epoch)fillMail(data)
     return
   }
+  if(section==='pricing'){
+    const data=await api('admin_pay_tiers')
+    if(ticket===epoch)renderPricing(data.tiers||[])
+    return
+  }
   if(section==='pool')return
   const dashboard=section==='home'
   const d=dashboard?await api('admin_dashboard'):await api('admin_page',{section,page,search:$('#search').value.trim(),filter:$('#filter').value})
@@ -151,8 +165,9 @@ async function navigate(to,filter='',search='',requestedPage=1){
   section=to;page=requestedPage;epoch++
   $('#heading').textContent=titles[to];$('#notice').textContent=''
   for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-current',b.dataset.id===to?'page':'false')
-  $('#listing').hidden=['home','pool','mail'].includes(to)
+  $('#listing').hidden=['home','pool','mail','pricing'].includes(to)
   $('#mailer').hidden=to!=='mail'
+  $('#pricing').hidden=to!=='pricing'
   $('#dashboard').hidden=to!=='home';$('#pool').hidden=to!=='pool'
   $('#search').placeholder=to==='orders'?'用户、订单号或微信交易号':to==='jobs'?'用户、任务 ID 或上游 ID':'用户名或用户 ID'
   $('#search').value=search;$('#data').replaceChildren();$('#total').textContent=''
@@ -192,6 +207,35 @@ for(const form of [$('#mailConfig'),$('#mailTest')])form.onsubmit=safe(async()=>
     if(save)fillMail(data)
     toast(save?'发件配置已保存':'测试邮件已提交，请检查收件箱')
   }finally{b.disabled=false}
+})
+function addTierRow(t={yuan:'',points:'',label:''}){
+  const row=el('div',{class:'row tier-row'})
+  const yuan=el('input',{type:'number',step:'0.01',min:'0.01',max:'100000',placeholder:'金额（元）',value:t.yuan!==''?String(t.yuan):'',required:''})
+  yuan.style.width='130px'
+  const pts=el('input',{type:'number',step:'1',min:'1',max:'100000000',placeholder:'到账积分',value:t.points!==''?String(t.points):'',required:''})
+  pts.style.width='140px'
+  const lbl=el('input',{type:'text',maxlength:'20',placeholder:'备注标签（可选，如 热门/测试）',value:t.label||''})
+  lbl.style.flex='1'
+  const del=el('button',{type:'button',class:'sm danger'},'删除')
+  del.onclick=()=>row.remove()
+  row.append(yuan,pts,lbl,del)
+  $('#tierRows').append(row)
+}
+function renderPricing(tiers){
+  $('#tierRows').replaceChildren()
+  if(!tiers.length)addTierRow({yuan:10,points:100,label:''})
+  else for(const t of tiers)addTierRow(t)
+}
+$('#addTier').onclick=()=>addTierRow()
+$('#pricingForm').onsubmit=safe(async()=>{
+  const rows=[...document.querySelectorAll('#tierRows .tier-row')]
+  const tiers=rows.map(r=>{
+    const [y,p,l]=r.querySelectorAll('input')
+    return {yuan:Number(y.value),points:Number(p.value),label:l.value.trim()}
+  })
+  const data=await api('admin_pay_tiers_save',{tiers})
+  renderPricing(data.tiers||[])
+  toast('充值套餐已保存，用户端立即生效')
 })
 function token(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')}
 function openCredit(u){

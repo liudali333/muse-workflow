@@ -161,6 +161,9 @@ function api(array $p): mixed {
             'admin_dashboard'=>adminDashboard(),
             'admin_page'=>adminPage($p),
             'admin_credit'=>adjustCredits($uid,$p),
+            'admin_order_sync'=>queryWxOrder((string)($p['order'] ?? '')),
+            'admin_pay_tiers'=>['tiers'=>payTiers()],
+            'admin_pay_tiers_save'=>savePayTiers(is_array($p['tiers'] ?? null) ? $p['tiers'] : []),
             default=>throw new DomainException('未知管理操作')
         };
     }
@@ -174,7 +177,10 @@ function api(array $p): mixed {
         return true;
     }
     if ($op === 'pay') {
-        return nativePay($uid, (int)($p['yuan'] ?? 0));
+        return nativePay($uid, (float)($p['yuan'] ?? 0));
+    }
+    if ($op === 'pay_status') {
+        return queryWxOrder((string)($p['order'] ?? ''), $uid);
     }
 
     if ($op === 'state') {
@@ -187,6 +193,7 @@ function api(array $p): mixed {
         return [
             'user' => $u,
             'prices' => PRICE,
+            'pay_tiers' => $compact ? null : payTiers(),
             'worker_alive' => workerStatus()['alive'],
             'models' => $compact ? [] : onlineModels((bool)$u['admin']),
             'pool_stats' => $poolStats,

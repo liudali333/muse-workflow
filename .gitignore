@@ -1,5 +1,6 @@
 backend/config.php
 backend/storage/
+cert/
 *.sqlite*
 *.db
 *.db-*
