@@ -201,8 +201,8 @@ function plan(array $map, string $id): array {
         $n['prompt'] = trim($prefix . "\n" . $n['text']);
         check(strlen($n['prompt']) <= 32000, '组合提示词过长');
         check($n['prompt'] !== '', '请填写生成提示词');
-        $n['cost'] = charge($n['kind']);
         $n['duration'] = (int)($n['duration'] ?? 10);
+        $n['cost'] = charge($n['kind'], $n['duration']);
         array_unshift($list, $n);
     }
     check(count($list) > 0);

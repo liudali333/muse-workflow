@@ -174,8 +174,12 @@ function check(bool $ok, string $error = '输入无效或无权限'): void {
     if (!$ok) throw new DomainException($error);
 }
 
-function charge(string $kind): int {
+function charge(string $kind, int $duration = 10): int {
     check(isset(PRICE[$kind]));
+    if ($kind === 'video') {
+        check($duration >= 1 && $duration <= 30, '视频时长仅支持 1–30 秒');
+        return $duration;
+    }
     return PRICE[$kind];
 }
 

@@ -19,7 +19,7 @@ $t = $n + ['id' => 'n1', 'kind' => 'text', 'text' => '海', 'from' => ''];
 $i = $n + ['id' => 'n2', 'kind' => 'image', 'text' => '日出', 'from' => 'n1'];
 $v = $n + ['id' => 'n3', 'kind' => 'video', 'text' => '推近', 'from' => 'n2', 'duration' => 5];
 $steps = plan(graph([$t, $i, $v]), 'n3');
-check(count($steps) === 2 && $steps[0]['prompt'] === "海\n日出" && $steps[1]['duration'] === 5 && array_sum(array_column($steps, 'cost')) === 11);
+check(count($steps) === 2 && $steps[0]['prompt'] === "海\n日出" && $steps[1]['duration'] === 5 && array_sum(array_column($steps, 'cost')) === 6);
 check(plan(graph([$t, ['from' => 'n1'] + $v]), 'n3')[0]['prompt'] === "海\n推近");
 rejects(fn() => graph([$i, $v]));
 rejects(fn() => graph([$t, $t]));

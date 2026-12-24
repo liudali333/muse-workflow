@@ -576,6 +576,32 @@ article .row:not(:empty){margin-top:10px}
 article .row{gap:6px}
 article .row:has(>button[hidden]:only-child){display:none}
 article select,article .go{padding:7px 10px;font-size:12px}
+article .durWrap{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:0 8px 0 4px;
+  border:1px solid var(--border);
+  border-radius:10px;
+  background:var(--glass-input);
+  font-size:12px;
+  color:var(--dim);
+}
+article .durWrap:focus-within{
+  border-color:rgba(142,197,255,.72);
+  box-shadow:0 0 0 3px rgba(142,197,255,.18);
+}
+article .durInput{
+  width:42px;
+  padding:6px 2px 6px 4px;
+  border:0;
+  background:transparent;
+  box-shadow:none;
+  text-align:center;
+  color:var(--text);
+  font-size:12px;
+}
+article .durInput:focus{box-shadow:none;border:0}
 article .go{margin-left:auto}
 article .modelPick{display:block;width:100%;font-size:12px;margin:2px 0 8px;color:#cfe2f8}
 article .clip,article .refs{

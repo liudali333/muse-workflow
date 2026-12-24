@@ -188,14 +188,27 @@ function draw(){
       ratio.value=n.ratio
       ratio.onchange=()=>{const was=dirty;dirty=true;n.ratio=ratio.value;if(!was)syncTabs()}
       row.append(ratio)
+      let runBtn
       if(n.kind==='video'){
-        const dur=document.createElement('select')
-        for(let d=1;d<=30;d++) dur.add(new Option(d+'秒',String(d)))
-        dur.value=String(n.duration||10)
-        dur.onchange=()=>{const was=dirty;dirty=true;n.duration=Number(dur.value);if(!was)syncTabs()}
-        row.append(dur)
+        const wrap=el('label',{class:'durWrap',title:'视频时长 1–30 秒，每秒 1 积分'})
+        const dur=el('input',{type:'number',min:'1',max:'30',step:'1',inputmode:'numeric',class:'durInput',value:String(n.duration||10),'aria-label':'视频时长（秒）'})
+        const applyDur=(commit=false)=>{
+          const raw=dur.value.trim()
+          if(raw===''&&!commit)return
+          const parsed=Math.round(Number(raw))
+          const clamped=Number.isFinite(parsed)&&parsed>=1?Math.min(30,parsed):(commit?10:n.duration)
+          n.duration=clamped
+          if(commit)dur.value=String(clamped)
+          if(runBtn)runBtn.textContent='运行 · '+n.duration+' 分'
+          const was=dirty;dirty=true;if(!was)syncTabs()
+        }
+        dur.oninput=()=>applyDur(false)
+        dur.onchange=dur.onblur=()=>applyDur(true)
+        wrap.append(dur,el('span',{},'秒'))
+        row.append(wrap)
       }
-      btn(row,'运行 · '+state.prices[n.kind]+' 分',()=>run(n),'go')
+      const btnCost=n.kind==='video'?n.duration:state.prices[n.kind]
+      runBtn=btn(row,'运行 · '+btnCost+' 分',()=>run(n),'go')
     }
     btn(h,'×',()=>removeNodes([n.id]))
     if(isModel(n)){
