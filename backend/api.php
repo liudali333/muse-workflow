@@ -159,6 +159,7 @@ function api(array $p): mixed {
         return match ($op) {
             'admin_mail','admin_mail_test','admin_mail_save'=>mailAdmin($op,$p),
             'admin_dashboard'=>adminDashboard(),
+            'admin_proxy_test'=>adminProxyTest(),
             'admin_page'=>adminPage($p),
             'admin_credit'=>adjustCredits($uid,$p),
             'admin_order_sync'=>queryWxOrder((string)($p['order'] ?? '')),

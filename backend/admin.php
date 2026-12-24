@@ -105,6 +105,65 @@ function adminPage(array $p): array {
     return ['rows'=>$rows,'page'=>$page,'total'=>$total];
 }
 
+function maskProxyUrl(string $proxy): string {
+    $p = parse_url($proxy);
+    if (!is_array($p) || empty($p['host'])) return $proxy;
+    $scheme = $p['scheme'] ?? 'http';
+    $port = isset($p['port']) ? ':' . $p['port'] : '';
+    return "{$scheme}://{$p['host']}{$port}";
+}
+
+function adminProxyStatus(): array {
+    $proxy = trim((string)(getenv('MUSE_PROXY') ?: appConfig('muse_proxy', '')));
+    $perAcc = (int)query("SELECT COUNT(*) FROM muse_accounts WHERE proxy IS NOT NULL AND proxy<>'' AND mode IN ('muse_cookie','muse_api')")->fetchColumn();
+    if ($proxy === '') {
+        return ['configured' => false, 'ok' => false, 'proxy' => '', 'ms' => null, 'account_proxies' => $perAcc, 'detail' => '未配置全局代理（直连模式）'];
+    }
+    $p = parse_url($proxy);
+    $host = (string)($p['host'] ?? '');
+    $scheme = strtolower((string)($p['scheme'] ?? 'http'));
+    $port = (int)($p['port'] ?? ($scheme === 'https' ? 443 : ($scheme === 'http' ? 80 : 1080)));
+    $masked = maskProxyUrl($proxy);
+    if ($host === '' || $port <= 0) {
+        return ['configured' => true, 'ok' => false, 'proxy' => $masked, 'ms' => null, 'account_proxies' => $perAcc, 'detail' => '代理地址格式无效'];
+    }
+    $t0 = microtime(true);
+    $errno = 0;
+    $errstr = '';
+    $sock = @stream_socket_client("tcp://{$host}:{$port}", $errno, $errstr, 2.0);
+    $ms = (int)round((microtime(true) - $t0) * 1000);
+    if (is_resource($sock)) {
+        fclose($sock);
+        return ['configured' => true, 'ok' => true, 'proxy' => $masked, 'ms' => $ms, 'account_proxies' => $perAcc, 'detail' => "代理端口可达 ({$ms}ms)"];
+    }
+    return ['configured' => true, 'ok' => false, 'proxy' => $masked, 'ms' => null, 'account_proxies' => $perAcc, 'detail' => '代理端口不可达：' . ($errstr ?: "errno $errno")];
+}
+
+function adminProxyTest(): array {
+    $proxy = trim((string)(getenv('MUSE_PROXY') ?: appConfig('muse_proxy', '')));
+    $t0 = microtime(true);
+    $ch = curl_init('https://hatch.metaaivm.com/');
+    $opts = [
+        CURLOPT_NOBODY => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 6,
+        CURLOPT_TIMEOUT => 10,
+    ];
+    if ($proxy !== '') {
+        $opts[CURLOPT_PROXY] = $proxy;
+    }
+    curl_setopt_array($ch, $opts);
+    $ok = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    $ms = (int)round((microtime(true) - $t0) * 1000);
+    if ($ok === false || $code <= 0) {
+        throw new DomainException(($proxy !== '' ? '通过代理连接' : '直连') . ' hatch.metaaivm.com 失败：' . ($err ?: '无响应'));
+    }
+    return ['ok' => true, 'code' => $code, 'ms' => $ms, 'proxy' => $proxy !== '' ? maskProxyUrl($proxy) : '直连'];
+}
+
 function adminDashboard(): array {
     return [
         'users'=>query('SELECT COUNT(*) AS total, COALESCE(SUM(balance),0) AS balance FROM users')->fetch(),
@@ -112,6 +171,7 @@ function adminDashboard(): array {
         'pool'=>query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS available FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api')")->fetch(),
         'jobs'=>query("SELECT COUNT(CASE WHEN state='review' THEN 1 END) AS review,COUNT(CASE WHEN state IN ('queued','running','poll') THEN 1 END) AS active FROM jobs WHERE board>0")->fetch(),
         'worker'=>workerStatus(),
+        'proxy'=>adminProxyStatus(),
         'recent'=>query('SELECT o.id,u.name,o.amount,o.points,o.paid FROM orders o JOIN users u ON u.id=o.owner WHERE o.paid IS NOT NULL ORDER BY o.paid DESC LIMIT 6')->fetchAll()
     ];
 }

@@ -85,6 +85,21 @@ function overview(d){
     const b=btn(cards,'',()=>navigate(where,where==='jobs'&&Number(d.jobs.review)?'review':''),'metric')
     b.append(el('span',{},label),el('b',{},value),el('small',{},info+'   ↗'))
   }
+  const px=d.proxy||{}
+  const pxState=!px.configured?'直连':(px.ok?'在线':'离线')
+  const pxColor=!px.configured?'#94a3b8':(px.ok?'#4ade80':'#f87171')
+  const pxInfo=!px.configured
+    ?(px.account_proxies?`单号代理 ${px.account_proxies} 个 · 点击测网关`:'未配全局代理 · 点击测网关')
+    :`${px.proxy}${px.ms!=null?' · '+px.ms+'ms':''}${px.account_proxies?' · 单号 '+px.account_proxies:''} · 点击测网关`
+  const pxCard=btn(cards,'',async()=>{
+    toast('正在测试代理到 hatch.metaaivm.com 的连通性…')
+    const r=await api('admin_proxy_test')
+    toast(`网关连通正常（${r.proxy} · HTTP ${r.code} · ${r.ms}ms）`)
+    await refresh()
+  },'metric')
+  const pxVal=el('b',{},pxState)
+  pxVal.style.color=pxColor
+  pxCard.append(el('span',{},'出站代理状态'),pxVal,el('small',{},pxInfo))
   const recent=el('div',{class:'panel'}),head=el('div',{class:'sectionTop'})
   head.append(el('h2',{},'最近到账'))
   btn(head,'为用户充值',()=>navigate('users'),'go')
