@@ -594,6 +594,8 @@ class HatchWebSocket {
             'verify_peer' => true,
             'verify_peer_name' => true,
             'SNI_enabled' => true,
+            'alpn_protocols' => 'http/1.1',
+            'crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
         ];
         $caFile = hatchFindCaFile();
         if ($caFile !== '') {
@@ -605,21 +607,33 @@ class HatchWebSocket {
             $sock = $this->connectViaProxy($proxy, $host, $port, $scheme === 'wss', $ctx, $timeout);
         } else {
             $remote = ($scheme === 'wss' ? 'tls://' : 'tcp://') . $host . ':' . $port;
+            $sock = false;
             $errno = 0;
             $errstr = '';
             $warnings = [];
-            set_error_handler(static function (int $no, string $str) use (&$warnings): bool {
-                $warnings[] = $str;
-                return true;
-            });
-            try {
-                $sock = stream_socket_client($remote, $errno, $errstr, $timeout, STREAM_CLIENT_CONNECT, $ctx);
-            } finally {
-                restore_error_handler();
+            // Try default stack first; if TLS handshake is reset (e.g. IPv6 issue), retry forcing IPv4.
+            $contexts = [$ctx, stream_context_create(['ssl' => $sslOpts, 'socket' => ['bindto' => '0:0']])];
+            foreach ($contexts as $tryCtx) {
+                $errno = 0;
+                $errstr = '';
+                $warnings = [];
+                set_error_handler(static function (int $no, string $str) use (&$warnings): bool {
+                    $warnings[] = $str;
+                    return true;
+                });
+                try {
+                    $sock = stream_socket_client($remote, $errno, $errstr, $timeout, STREAM_CLIENT_CONNECT, $tryCtx);
+                } finally {
+                    restore_error_handler();
+                }
+                if (is_resource($sock)) break;
             }
             if (!is_resource($sock)) {
                 $detail = implode(' | ', array_filter(array_unique(array_merge([$errstr], $warnings))));
-                throw new MuseApiException("连接网关失败：{$detail} ({$errno})", 'transient');
+                $hint = (str_contains($detail, 'SSL: Success') || str_contains($detail, 'Failed to enable crypto'))
+                    ? '（直连 hatch.metaaivm.com:443 握手被重置，请在号池账号或 backend/config.php 的 muse_proxy 中配置海外代理）'
+                    : '';
+                throw new MuseApiException("连接网关失败：{$detail} ({$errno}){$hint}", 'transient');
             }
         }
 
