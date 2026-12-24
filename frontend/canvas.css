@@ -386,7 +386,7 @@ main{
   touch-action:none;
   user-select:none;
   -webkit-user-select:none;
-  cursor:grab;
+  cursor:default;
   background-color:#13151a;
   background-image:
     linear-gradient(to right,rgba(255,255,255,.032) 1px,transparent 1px),
@@ -395,7 +395,7 @@ main{
     linear-gradient(to bottom,rgba(255,255,255,.072) 1px,transparent 1px);
   background-size:24px 24px,24px 24px,120px 120px,120px 120px;
 }
-main:active,main.panning,main.panning *{cursor:grabbing!important}
+main.panning,main.panning *{cursor:grabbing!important}
 main.space-pan,main.space-pan article{cursor:grab!important}
 #stage{transform-origin:0 0;position:absolute;left:0;top:0;width:0;height:0;overflow:visible}
 #stage svg{position:absolute;left:0;top:0;width:1px;height:1px;pointer-events:none;overflow:visible}

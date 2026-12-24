@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07090f">
 <title>Muse · 工作流</title>
-<link rel="stylesheet" href="canvas.css?v=comfy5">
+<link rel="stylesheet" href="canvas.css?v=comfy6">
 </head>
 <body>
 <header>
@@ -37,9 +37,9 @@
   <button id="minus" aria-label="缩小">−</button>
   <button id="scale" title="恢复原始比例">100%</button>
   <button id="plus" aria-label="放大">＋</button>
-  <button id="selectBox" aria-pressed="false">框选</button>
+  <button id="selectBox" aria-pressed="true" title="默认开启左键框选；关闭后左键直接平移">框选</button>
 </div>
-<div id="hint">拖动空白处平移 · 滚轮或双指缩放 · 拖动圆点连线</div>
+<div id="hint">左键框选节点 · 按住空格或中键拖动画布 · 滚轮缩放 · 拖动圆点连线</div>
 <div id="marquee" hidden></div>
 
 <div id="workspace">
@@ -121,7 +121,7 @@
 <script src="app.js?v=comfy4"></script>
 <script src="auth.js?v=glass1"></script>
 <script src="story.js?v=comfy5"></script>
-<script src="canvas.js?v=comfy5"></script>
+<script src="canvas.js?v=comfy6"></script>
 <script src="studio.js?v=glass1"></script>
 <script src="nodes.js?v=comfy5"></script>
 <script src="text-nodes.js?v=glass1"></script>

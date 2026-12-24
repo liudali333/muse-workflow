@@ -152,7 +152,7 @@ board.onpointerdown=e=>{
   if(typeof narrow!=='undefined'&&narrow.matches&&!drawer.hidden)foldPanel(true)
   if(typeof compactScreen!=='undefined'&&compactScreen.matches&&!$('#rail').hidden)toggleRail(false)
   link='';highlightPorts();selectNodes([])
-  if(!e.shiftKey&&mode.ariaPressed!=='true')return startPan(e)
+  if(e.pointerType==='touch'||(mode.ariaPressed!=='true'&&!e.shiftKey))return startPan(e)
   drag(e,(dx,dy,v)=>{
     box.hidden=false
     Object.assign(box.style,{left:Math.min(e.clientX,v.clientX)+'px',top:Math.min(e.clientY,v.clientY)+'px',width:Math.abs(dx)+'px',height:Math.abs(dy)+'px'})
