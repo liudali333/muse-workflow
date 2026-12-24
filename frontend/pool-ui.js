@@ -31,7 +31,43 @@ async function renderPool(){
   btn(tabs,'账号列表',()=>{poolTab='list';editingAcc=null;return renderPool()},poolTab==='list'?'go':'')
   btn(tabs,editingAcc?'编辑账号':'＋ 添加账号',()=>{poolTab='form';return renderPool()},poolTab==='form'?'go':'')
   btn(tabs,'批量导入',()=>{poolTab='import';editingAcc=null;return renderPool()},poolTab==='import'?'go':'')
+  btn(tabs,'独立登录导号',()=>{poolTab='login';editingAcc=null;return renderPool()},poolTab==='login'?'go':'')
   poolBody.append(tabs)
+
+  if(poolTab==='login'){
+    const box=el('div',{class:'pool-form'})
+    box.append(el('small',{},'为什么退出登录会失效？点击 muse.ai 的「退出登录」会直接吊销服务端 hatch_sess。使用下方独立隔离登录工具，每个账号都在全新独立浏览器环境中登录，登录成功自动抓取 Cookie 并直接关闭窗口（不点退出），所有账号 Cookie 互不影响、长期有效！'))
+    const scopeSel=el('select')
+    scopeSel.add(new Option('导入到公共号池（扣积分共用）','shared'))
+    scopeSel.add(new Option('导入为我的专属（免费不扣分）','mine'))
+    scopeSel.value=isAdmin?'shared':'mine'
+    const out=el('div',{style:'display:grid;gap:10px'})
+    const genRow=el('div',{class:'row'})
+    if(isAdmin)genRow.append(scopeSel)
+    btn(genRow,'生成 30 分钟导号口令',async()=>{
+      const res=await api('pool_token',{scope:isAdmin?scopeSel.value:'mine'})
+      const origin=(typeof API_BASE==='string'&&API_BASE)?API_BASE:location.origin
+      const cmd=`node tools/muse-login.mjs --server ${origin} --token ${res.token} --loop`
+      out.replaceChildren()
+      out.append(el('small',{},'方式一（推荐）：在本机终端运行下方命令，自动弹出全新隔离浏览器，登录后自动保存为 muse001/muse002 并关闭窗口，按回车可连续导下一个号：'))
+      const cmdBox=el('textarea',{rows:'3',readonly:''})
+      cmdBox.value=cmd
+      const copyRow=el('div',{class:'row'})
+      btn(copyRow,'复制隔离登录命令',async()=>{
+        await navigator.clipboard.writeText(cmd)
+        toast('已复制命令，在项目目录终端粘贴运行即可')
+      },'go sm')
+      btn(copyRow,'仅复制导号口令（用于浏览器插件）',async()=>{
+        await navigator.clipboard.writeText(res.token)
+        toast('已复制 30 分钟导号口令')
+      },'sm')
+      out.append(cmdBox,copyRow)
+      out.append(el('small',{},'方式二（浏览器插件）：在 Chrome/Edge 扩展管理加载项目中的 tools/muse-extension 文件夹（勾选「允许在无痕模式下运行」），每次打开无痕窗口登录 muse.ai 后点击插件一键同步，同步完直接关掉无痕窗口即可。'))
+    },'go')
+    box.append(genRow,out)
+    poolBody.append(box)
+    return
+  }
 
   if(poolTab==='form'){
     const a=editingAcc||{id:0,name:'',mode:'muse_cookie',base_url:'https://muse.ai',proxy:'',max_concurrency:1,owner_id:isAdmin?0:1}

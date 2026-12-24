@@ -107,6 +107,22 @@ function api(array $p): mixed {
         return session_destroy();
     }
 
+    if ($op === 'pool_push_cookie') {
+        $grant = poolVerifyImportToken((string)($p['token'] ?? ''));
+        $accId = poolSave([
+            'id' => 0,
+            'name' => trim((string)($p['name'] ?? '')),
+            'mode' => 'muse_cookie',
+            'scope' => $grant['scope'],
+            'base_url' => 'https://muse.ai',
+            'cookie' => (string)($p['cookie'] ?? ''),
+            'proxy' => trim((string)($p['proxy'] ?? '')),
+            'max_concurrency' => (int)($p['max_concurrency'] ?? 1),
+        ], $grant['uid'], $grant['admin']);
+        $saved = poolGet($accId);
+        return ['ok' => true, 'id' => $accId, 'name' => (string)($saved['name'] ?? '')];
+    }
+
     if ($op==='send_code') return sendSignupCode(emailAddress((string)($p['name']??'')));
     if (in_array($op, ['login', 'register', 'admin_login'], true)) {
         $name = trim((string)($p['name'] ?? ''));
@@ -230,6 +246,9 @@ function api(array $p): mixed {
     // Pool management: admins manage all accounts; regular users manage their own free Muse cookies
     if (str_starts_with($op, 'pool_')) {
         $isAdmin = (bool)$u['admin'];
+        if ($op === 'pool_token') {
+            return poolIssueImportToken($uid, $isAdmin, (string)($p['scope'] ?? ($isAdmin ? 'shared' : 'mine')));
+        }
         if ($op === 'pool_list') return poolList(true, $isAdmin ? null : $uid);
         if ($op === 'pool_save') return ['id' => poolSave($p, $uid, $isAdmin)];
         if ($op === 'pool_import') {

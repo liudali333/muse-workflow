@@ -342,6 +342,51 @@ function poolUpdateCookie(int $id, string $newCookie): void {
     query('UPDATE muse_accounts SET cookie=?, updated_at=' . nowSql() . ' WHERE id=?', $newCookie, $id);
 }
 
+function poolTokenSecret(): string {
+    $env = trim((string)(getenv('MUSE_TOKEN_SECRET') ?: appConfig('token_secret', '')));
+    if ($env !== '') return $env;
+    ensureSettingsTable();
+    $val = query("SELECT v FROM muse_settings WHERE k='pool_token_secret'")->fetchColumn();
+    if (is_string($val) && strlen($val) >= 32) return $val;
+    $secret = bin2hex(random_bytes(32));
+    if (isSqlite()) {
+        query("INSERT OR IGNORE INTO muse_settings(k,v,updated_at) VALUES('pool_token_secret',?,datetime('now'))", $secret);
+    } else {
+        query("INSERT IGNORE INTO muse_settings(k,v) VALUES('pool_token_secret',?)", $secret);
+    }
+    $stored = query("SELECT v FROM muse_settings WHERE k='pool_token_secret'")->fetchColumn();
+    return is_string($stored) && strlen($stored) >= 32 ? $stored : $secret;
+}
+
+function poolIssueImportToken(int $uid, bool $isAdmin, string $scope = 'mine'): array {
+    $scope = ($isAdmin && $scope === 'shared') ? 'shared' : 'mine';
+    $exp = time() + 1800;
+    $body = rtrim(strtr(base64_encode(json_encode([
+        'u' => $uid,
+        'a' => $isAdmin ? 1 : 0,
+        's' => $scope,
+        'e' => $exp,
+    ], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+    $sig = hash_hmac('sha256', $body, poolTokenSecret());
+    return ['token' => $body . '.' . $sig, 'expires_in' => 1800, 'scope' => $scope];
+}
+
+function poolVerifyImportToken(string $token): array {
+    $parts = explode('.', trim($token), 2);
+    check(count($parts) === 2 && $parts[0] !== '' && $parts[1] !== '', '导号口令格式无效');
+    $expected = hash_hmac('sha256', $parts[0], poolTokenSecret());
+    check(hash_equals($expected, $parts[1]), '导号口令无效或已失效');
+    $raw = base64_decode(strtr($parts[0], '-_', '+/'), true);
+    $data = is_string($raw) ? json_decode($raw, true) : null;
+    check(is_array($data) && !empty($data['u']) && !empty($data['e']), '导号口令内容无效');
+    check((int)$data['e'] >= time(), '导号口令已过期，请在页面重新生成');
+    $u = query('SELECT id, admin FROM users WHERE id=?', (int)$data['u'])->fetch();
+    check((bool)$u, '关联用户不存在');
+    $isAdmin = !empty($u['admin']) && !empty($data['a']);
+    $scope = ($isAdmin && ($data['s'] ?? '') === 'shared') ? 'shared' : 'mine';
+    return ['uid' => (int)$u['id'], 'admin' => $isAdmin, 'scope' => $scope];
+}
+
 function poolResetActiveJobs(): void {
     query('UPDATE muse_accounts SET active_jobs=0 WHERE active_jobs<>0');
 }
