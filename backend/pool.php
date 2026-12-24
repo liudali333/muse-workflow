@@ -101,13 +101,36 @@ function poolUserHasOwnAccount(int $uid): bool {
     )->fetchColumn();
 }
 
+function poolNextDefaultName(string $prefix = 'muse'): string {
+    $rows = query('SELECT name FROM muse_accounts WHERE name LIKE ?', $prefix . '%')->fetchAll();
+    $max = 0;
+    $used = [];
+    $re = '/^' . preg_quote($prefix, '/') . '(\d+)$/i';
+    foreach ($rows as $r) {
+        $n = (string)$r['name'];
+        $used[strtolower($n)] = true;
+        if (preg_match($re, $n, $m)) {
+            $num = (int)$m[1];
+            if ($num > $max) $max = $num;
+        }
+    }
+    $next = $max + 1;
+    do {
+        $candidate = sprintf('%s%03d', $prefix, $next++);
+    } while (isset($used[strtolower($candidate)]));
+    return $candidate;
+}
+
 function poolSave(array $in, int $actorUid = 0, bool $isAdmin = true): int {
     ensurePoolOwnerColumn();
     $id = (int)($in['id'] ?? 0);
     $name = trim((string)($in['name'] ?? ''));
-    check($name !== '' && strlen($name) <= 64, '账号名称不能为空且不超过 64 字符');
     $mode = $isAdmin ? (string)($in['mode'] ?? 'muse_cookie') : 'muse_cookie';
     check(in_array($mode, ['muse_cookie', 'muse_api'], true), '仅支持 muse_cookie 或 muse_api 模式');
+    if ($name === '' && $id === 0) {
+        $name = poolNextDefaultName($mode === 'muse_cookie' ? 'muse' : 'api');
+    }
+    check($id > 0 || ($name !== '' && strlen($name) <= 64), '账号名称不超过 64 字符');
     $baseUrl = $isAdmin
         ? poolValidateBaseUrl((string)($in['base_url'] ?? ''), $mode === 'muse_cookie' ? 'https://muse.ai' : 'http://127.0.0.1:18610')
         : 'https://muse.ai';
@@ -125,6 +148,8 @@ function poolSave(array $in, int $actorUid = 0, bool $isAdmin = true): int {
     if ($id > 0) {
         $old = poolGet($id);
         check((bool)$old, '号池账号不存在');
+        if ($name === '') $name = (string)$old['name'];
+        check(strlen($name) <= 64, '账号名称不超过 64 字符');
         check(!str_starts_with($old['mode'] ?? '', 'model_'), '请从模型列表编辑');
         if (!$isAdmin) {
             check((int)$old['owner_id'] === $actorUid, '无权编辑他人账号');
@@ -177,8 +202,6 @@ function poolImport(string $text, string $mode = 'muse_cookie', string $defaultB
     $imported = 0;
     $updated = 0;
     $errors = [];
-    $seq = 1;
-    $prefix = (!$isAdmin || $scope === 'mine') ? ('u' . $actorUid . '-muse-') : 'muse-';
     foreach ($lines as $idx => $rawLine) {
         $line = trim($rawLine);
         if ($line === '' || str_starts_with($line, '#')) continue;
@@ -186,11 +209,11 @@ function poolImport(string $text, string $mode = 'muse_cookie', string $defaultB
             $parts = array_map('trim', explode('|', $line));
             if ($mode === 'muse_cookie') {
                 if (count($parts) === 1) {
-                    $name = $prefix . date('mdHi') . '-' . $seq++;
+                    $name = poolNextDefaultName('muse');
                     $cookie = $parts[0];
                     $proxy = '';
                 } else {
-                    $name = $parts[0] ?: ($prefix . date('mdHi') . '-' . $seq++);
+                    $name = $parts[0] !== '' ? $parts[0] : poolNextDefaultName('muse');
                     $cookie = $parts[1] ?? '';
                     $proxy = $parts[2] ?? '';
                 }
@@ -214,12 +237,12 @@ function poolImport(string $text, string $mode = 'muse_cookie', string $defaultB
             } else {
                 check(count($parts) >= 2, 'API 批量格式：名称 | URL | Key | 代理(可选)，或 URL | Key');
                 if (str_starts_with($parts[0], 'http://') || str_starts_with($parts[0], 'https://')) {
-                    $name = 'api-' . date('mdHi') . '-' . $seq++;
+                    $name = poolNextDefaultName('api');
                     $url = $parts[0];
                     $key = $parts[1] ?? '';
                     $proxy = $parts[2] ?? '';
                 } else {
-                    $name = $parts[0];
+                    $name = $parts[0] !== '' ? $parts[0] : poolNextDefaultName('api');
                     $url = $parts[1] ?? $defaultBaseUrl;
                     $key = $parts[2] ?? '';
                     $proxy = $parts[3] ?? '';

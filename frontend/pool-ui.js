@@ -37,7 +37,7 @@ async function renderPool(){
     const a=editingAcc||{id:0,name:'',mode:'muse_cookie',base_url:'https://muse.ai',proxy:'',max_concurrency:1,owner_id:isAdmin?0:1}
     const form=el('div',{class:'pool-form'})
     const grid=el('div',{class:'pool-grid'})
-    const nameIn=el('input',{placeholder:'账号名称，如 my-muse-01',value:a.name||''})
+    const nameIn=el('input',{placeholder:'留空自动按 muse001 顺延命名',value:a.name||''})
     const modeSel=el('select')
     modeSel.add(new Option('Muse Cookie 直连 (muse.ai)','muse_cookie'))
     if(isAdmin)modeSel.add(new Option('HTTP API 节点 (OpenAI/muse2api)','muse_api'))
