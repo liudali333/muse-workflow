@@ -192,16 +192,22 @@ function api(array $p): mixed {
         ensurePoolOwnerColumn();
         $poolStats = $u['admin'] ? query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS active FROM muse_accounts WHERE mode IN ('muse_cookie','muse_api')")->fetch() : null;
         $ownPool = query("SELECT COUNT(*) AS total, COUNT(CASE WHEN status='active' THEN 1 END) AS active, COUNT(CASE WHEN status IN ('active','cooldown') THEN 1 END) AS usable FROM muse_accounts WHERE owner_id=? AND mode IN ('muse_cookie','muse_api')", $uid)->fetch();
+        $workerAlive = workerStatus()['alive'];
+        $jobsList = query($jobSql, $uid, $id)->fetchAll();
+        if (!$workerAlive && array_filter($jobsList, static fn($j) => in_array($j['state'], ['queued', 'poll'], true))) {
+            ensureWorkerRunning();
+            $workerAlive = workerStatus()['alive'];
+        }
         return [
             'user' => $u,
             'prices' => PRICE,
             'pay_tiers' => $compact ? null : payTiers(),
-            'worker_alive' => workerStatus()['alive'],
+            'worker_alive' => $workerAlive,
             'models' => $compact ? [] : onlineModels((bool)$u['admin']),
             'pool_stats' => $poolStats,
             'own_pool' => $ownPool,
             'boards' => $compact ? [] : query('SELECT id,title,shared,owner=? AS mine FROM boards WHERE owner=? OR shared=1 ORDER BY id DESC', $uid, $uid)->fetchAll(),
-            'jobs' => query($jobSql, $uid, $id)->fetchAll(),
+            'jobs' => $jobsList,
             'review' => !$compact && $u['admin'] ? query("SELECT id,cost,kind,error,account_id,remote,attempts FROM jobs WHERE state='review' ORDER BY id DESC LIMIT 50")->fetchAll() : [],
         ];
     }
@@ -314,7 +320,9 @@ function api(array $p): mixed {
             $id
         )->rowCount() === 1;
         check($ok, '仅待核对任务支持重新入队');
-        return db()->commit();
+        $okCommit = db()->commit();
+        ensureWorkerRunning();
+        return $okCommit;
     }
 
     if ($op === 'load') {
@@ -413,7 +421,9 @@ function api(array $p): mixed {
         );
         $source = (int)db()->lastInsertId();
     }
-    return db()->commit();
+    $ok = db()->commit();
+    ensureWorkerRunning();
+    return $ok;
 }
 
 try {

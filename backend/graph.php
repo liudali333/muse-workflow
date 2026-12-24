@@ -42,7 +42,7 @@ function graph(array $nodes): array {
         );
         if (isset($n['modelId'])) check(is_int($n['modelId']) && $n['modelId'] >= 0);
         if (isset($n['duration'])) {
-            check(in_array($n['duration'], [5, 10], true), '视频时长仅支持 5 秒或 10 秒');
+            check(is_int($n['duration']) && $n['duration'] >= 1 && $n['duration'] <= 30, '视频时长仅支持 1–30 秒');
         } else {
             $n['duration'] = 10;
         }

@@ -245,6 +245,73 @@ function workerStatus(): array {
     ];
 }
 
+function findPhpCli(): ?string {
+    $candidates = [];
+    $cfg = trim((string)(getenv('MUSE_PHP_CLI') ?: appConfig('php_cli', '')));
+    if ($cfg !== '') $candidates[] = $cfg;
+    if (PHP_SAPI === 'cli' && PHP_BINARY) $candidates[] = PHP_BINARY;
+    $ver = PHP_MAJOR_VERSION . PHP_MINOR_VERSION;
+    if (PHP_OS_FAMILY === 'Windows') {
+        $candidates[] = dirname(PHP_BINARY) . '\\php.exe';
+        $candidates[] = 'php.exe';
+    } else {
+        $candidates[] = PHP_BINDIR . '/php';
+        $candidates[] = "/www/server/php/{$ver}/bin/php";
+        $candidates[] = '/www/server/php/84/bin/php';
+        $candidates[] = '/www/server/php/83/bin/php';
+        $candidates[] = '/www/server/php/82/bin/php';
+        $candidates[] = '/usr/local/bin/php';
+        $candidates[] = '/usr/bin/php';
+    }
+    foreach (array_unique($candidates) as $bin) {
+        if ($bin === 'php.exe' || (is_file($bin) && is_executable($bin))) {
+            return $bin;
+        }
+    }
+    return null;
+}
+
+function ensureWorkerRunning(): bool {
+    if (workerStatus()['alive']) return true;
+    $worker = __DIR__ . '/worker.php';
+    if (!is_file($worker)) return false;
+    $dir = dirname(workerHeartbeatFile());
+    $stamp = $dir . '/worker.autostart';
+    if (is_file($stamp) && time() - (int)@filemtime($stamp) < 12) {
+        return false;
+    }
+    @file_put_contents($stamp, (string)time(), LOCK_EX);
+
+    $php = findPhpCli();
+    if ($php === null) return false;
+    $log = $dir . '/worker.log';
+
+    if (PHP_OS_FAMILY === 'Windows') {
+        if (function_exists('popen')) {
+            $cmd = 'start "" /B ' . escapeshellarg($php) . ' ' . escapeshellarg($worker);
+            $h = @popen($cmd, 'r');
+            if ($h) @pclose($h);
+            return true;
+        }
+        return false;
+    }
+
+    $cmd = 'nohup ' . escapeshellarg($php) . ' ' . escapeshellarg($worker) . ' >> ' . escapeshellarg($log) . ' 2>&1 < /dev/null &';
+    if (function_exists('proc_open')) {
+        $spec = [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']];
+        $p = @proc_open(['/bin/sh', '-c', $cmd], $spec, $pipes, __DIR__);
+        if (is_resource($p)) {
+            @proc_close($p);
+            return true;
+        }
+    }
+    if (function_exists('exec')) {
+        @exec($cmd);
+        return true;
+    }
+    return false;
+}
+
 function localMediaFile(string $name): string {
     check(preg_match('/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|mp4|mp3|m4a|ogg|wav|webm)$/iD', $name) === 1, '本地媒体文件名无效');
     return mediaDir() . '/' . $name;

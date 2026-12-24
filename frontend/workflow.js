@@ -353,7 +353,7 @@ function importWorkflow(data){
     if(Number.isSafeInteger(a.assetNo))n.assetNo=a.assetNo
     if(!a.title)delete n.title
     if(Number.isSafeInteger(a.modelId)&&a.modelId>0)n.modelId=a.modelId
-    n.duration=a.duration===5?5:10
+    n.duration=(Number.isInteger(a.duration)&&a.duration>=1&&a.duration<=30)?a.duration:10
     if(!a.w)delete n.w
     if(!a.h)delete n.h
   })

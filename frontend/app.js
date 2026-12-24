@@ -162,7 +162,8 @@ function draw(){
   cards.disconnect()
   stage.innerHTML='<svg width="3400" height="3500" fill="none" stroke="#6cb8dc" stroke-width="2"></svg>'
   nodes.forEach((n,index)=>{
-    if(!n.duration) n.duration=10
+    const durVal=Number(n.duration)
+    n.duration=(Number.isInteger(durVal)&&durVal>=1&&durVal<=30)?durVal:10
     const card=document.createElement('article')
     stage.append(card)
     card.id=n.id
@@ -189,7 +190,7 @@ function draw(){
       row.append(ratio)
       if(n.kind==='video'){
         const dur=document.createElement('select')
-        for(const d of [5,10]) dur.add(new Option(d+'秒',String(d)))
+        for(let d=1;d<=30;d++) dur.add(new Option(d+'秒',String(d)))
         dur.value=String(n.duration||10)
         dur.onchange=()=>{const was=dirty;dirty=true;n.duration=Number(dur.value);if(!was)syncTabs()}
         row.append(dur)
