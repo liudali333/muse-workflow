@@ -40,7 +40,7 @@ function makeStory(data){
   if(ids.size!==d.nodes.length||d.edges.some(e=>!ids.has(e.from)||!ids.has(e.to)||e.from===e.to))throw Error('节点或连线无效')
   const list=d.nodes.map(a=>{
     const text=String(a.prompt||a.text||'')
-    if(!Object.hasOwn(labels,a.type)||![a.x,a.y].every(v=>Number.isFinite(v)&&v>=0&&v<=3000)||new TextEncoder().encode(text).length>16000)throw Error('节点类型、坐标或文本长度超出限制')
+    if(!Object.hasOwn(labels,a.type)||![a.x,a.y].every(v=>Number.isFinite(v)&&v>=-10000&&v<=10000)||new TextEncoder().encode(text).length>16000)throw Error('节点类型、坐标或文本长度超出限制')
     return {id:ids.get(a.id),kind:a.type,title:String(a.title||labels[a.type]).slice(0,80),role:String(a.role||''),heading:a.type==='text'&&a.h===46,
       x:Math.round(a.x),y:Math.round(a.y),w:Math.max(260,Math.min(1110,Number(a.w)||272)),h:Math.min(520,Number(a.h)||220),text,ratio:'9:16',duration:10}
   })

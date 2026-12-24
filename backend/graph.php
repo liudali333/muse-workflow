@@ -47,7 +47,7 @@ function graph(array $nodes): array {
             $n['duration'] = 10;
         }
         foreach (['x', 'y'] as $k) {
-            check(is_int($n[$k] ?? null) && $n[$k] >= 0 && $n[$k] <= 3000);
+            check(is_int($n[$k] ?? null) && $n[$k] >= -10000 && $n[$k] <= 10000);
         }
         $map[$n['id']] = $n;
     }

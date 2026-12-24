@@ -64,7 +64,7 @@ function moveNodes(e,n){
   else if(!selected.has(n.id))selectNodes([n.id])
   const group=nodes.filter(a=>selected.has(a.id)).map(a=>({a,x:a.x,y:a.y}))
   if(!group.length)return
-  const bound=(v,k)=>Math.max(...group.map(g=>-g[k]),Math.min(Math.round(v/z),...group.map(g=>3000-g[k])))
+  const bound=(v,k)=>Math.max(...group.map(g=>-10000-g[k]),Math.min(Math.round(v/z),...group.map(g=>10000-g[k])))
   drag(e,(dx,dy)=>{
     const u=bound(dx,'x'),v=bound(dy,'y')
     if(!u&&!v)return
@@ -107,13 +107,52 @@ for(const ev of ['pointerup','pointercancel'])board.addEventListener(ev,e=>{
   pinchPointers.delete(e.pointerId)
   if(pinchPointers.size<2)pinchStart=null
 },true)
+let spacePan=false
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'&&!e.repeat&&!document.querySelector('dialog[open]')&&!e.target.closest('input,textarea,select,[contenteditable=true]')){
+    e.preventDefault();spacePan=true;board.classList.add('space-pan')
+  }
+})
+document.addEventListener('keyup',e=>{
+  if(e.code==='Space'){spacePan=false;board.classList.remove('space-pan')}
+})
+window.addEventListener('blur',()=>{spacePan=false;board.classList.remove('space-pan','panning')})
+board.ondragstart=e=>{if(!e.target.closest('input,textarea'))e.preventDefault()}
+board.addEventListener('auxclick',e=>{if(e.button===1)e.preventDefault()})
+
+function startPan(e){
+  e.preventDefault()
+  window.getSelection()?.removeAllRanges()
+  if(document.activeElement&&document.activeElement!==document.body)document.activeElement.blur()
+  const x=panX,y=panY
+  board.classList.add('panning')
+  board.setPointerCapture(e.pointerId)
+  board.onpointermove=v=>{
+    if(pinchPointers.size>=2)return
+    panX=x+(v.clientX-e.clientX);panY=y+(v.clientY-e.clientY);paintView()
+  }
+  const stop=()=>{board.onpointermove=board.onpointerup=board.onlostpointercapture=null;board.classList.remove('panning')}
+  board.onpointerup=stop
+  board.onlostpointercapture=stop
+}
+
+board.addEventListener('pointerdown',e=>{
+  if(pinchPointers.size>=2)return
+  if(e.button===1||(spacePan&&e.button===0)){
+    e.stopPropagation()
+    startPan(e)
+  }
+},true)
+
 board.onpointerdown=e=>{
   if(pinchPointers.size>=2||e.target.closest('article')||e.button)return
+  e.preventDefault()
+  window.getSelection()?.removeAllRanges()
+  if(document.activeElement&&document.activeElement!==document.body)document.activeElement.blur()
   if(typeof narrow!=='undefined'&&narrow.matches&&!drawer.hidden)foldPanel(true)
   if(typeof compactScreen!=='undefined'&&compactScreen.matches&&!$('#rail').hidden)toggleRail(false)
   link='';highlightPorts();selectNodes([])
-  const x=panX,y=panY
-  if(!e.shiftKey&&mode.ariaPressed!=='true')return drag(e,(dx,dy)=>{if(pinchPointers.size>=2)return;panX=x+dx;panY=y+dy;paintView()})
+  if(!e.shiftKey&&mode.ariaPressed!=='true')return startPan(e)
   drag(e,(dx,dy,v)=>{
     box.hidden=false
     Object.assign(box.style,{left:Math.min(e.clientX,v.clientX)+'px',top:Math.min(e.clientY,v.clientY)+'px',width:Math.abs(dx)+'px',height:Math.abs(dy)+'px'})

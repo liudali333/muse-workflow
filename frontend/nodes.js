@@ -26,7 +26,7 @@ function popup(x,y,title){
 }
 function addAt(kind,x,y){
   if(nodes.length>=40)throw Error('每个工作流最多 40 个节点')
-  const clamp=v=>Math.max(0,Math.min(3000,Math.round(v)))
+  const clamp=v=>Math.max(-10000,Math.min(10000,Math.round(v)))
   const writer=kind==='writer'
   const n=find(add(writer?'text':kind,clamp(x),clamp(y)))
   if(writer)n.generator=true
