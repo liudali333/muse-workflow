@@ -253,6 +253,51 @@ if (($argv[1] ?? '') === '--probe') {
     exit(0);
 }
 
+// Live text-stream probe: php backend/worker.php --probe-text
+if (($argv[1] ?? '') === '--probe-text') {
+    $acc = query("SELECT * FROM muse_accounts WHERE mode='muse_cookie' AND status<>'disabled' ORDER BY id ASC LIMIT 1")->fetch();
+    check((bool)$acc, '未找到可用的 muse_cookie 账号');
+    $boot = hatchBootstrap($acc);
+    $conn = new HatchConn($boot['ws_url'], museResolveProxy($acc, $boot['ws_url']));
+    try {
+        $conn->register();
+        $sid = bin2hex(random_bytes(16));
+        $prompt = "请用中文写一段120字左右的雨夜重逢电影分镜，分3段，每段标序号1/2/3。";
+        $ack = $conn->rpc('POST', '/chat/stream', [
+            'items' => [['type' => 'text', 'text' => $prompt]],
+            'message' => $prompt,
+            'node_id' => $conn->nodeId(),
+            'capabilities' => ['chat_cancel', 'delta_stream', 'custom_reactions', 'custom_reactions_facebook_thumbs_up_v1'],
+            'session_id' => $sid,
+            'timezone' => 'UTC',
+            'metadata' => ['thread_is_dictation_used' => false],
+        ], 25);
+        echo "ACK status={$ack['status']} body=" . mb_substr($ack['body'], 0, 300) . "\n";
+        foreach ([3, 5, 8] as $wait) {
+            sleep($wait);
+            $hist = $conn->rpc('GET', '/chat/history', ['limit' => 50, 'session_id' => $sid], 20);
+            $p = json_decode($hist['body'], true);
+            $evs = is_array($p) ? hatchHistoryEvents($p) : [];
+            $summary = array_map(static function ($e) {
+                $t = hatchEventText($e);
+                return [
+                    'event' => hatchEventName($e),
+                    'keys' => array_keys($e),
+                    'pkeys' => isset($e['payload']) && is_array($e['payload']) ? array_keys($e['payload']) : [],
+                    'status' => $e['status'] ?? ($e['payload']['status'] ?? null),
+                    'reply_to' => !empty($e['reply_to_message_id']) || !empty($e['payload']['reply_to_message_id']),
+                    'len' => strlen($t),
+                    'preview' => mb_substr($t, 0, 60),
+                ];
+            }, $evs);
+            echo "[+{$wait}s] top_keys=" . implode(',', is_array($p) ? array_keys($p) : []) . " events=" . json_encode($summary, JSON_UNESCAPED_UNICODE) . "\n";
+        }
+    } finally {
+        $conn->close();
+    }
+    exit(0);
+}
+
 // Sub-process mode: run periodic keep-alive without blocking coordinator
 if (($argv[1] ?? '') === '--keepalive') {
     $staleAccs = query("SELECT * FROM muse_accounts WHERE mode='muse_cookie' AND status='active' AND (last_check_at IS NULL OR last_check_at < " . agoSql(1800) . ') LIMIT 5')->fetchAll();

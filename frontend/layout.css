@@ -1,0 +1,9 @@
+.cf-hero{position:relative;isolation:isolate;overflow:hidden;border-radius:24px;background:linear-gradient(110deg,#f8f2ec,#d6a4a8,#5e758e,#171c24);padding:clamp(24px,6vw,80px)}
+.cf-hero cine-film{position:absolute;inset:0;z-index:-1}
+.cf-copy{max-width:32rem;color:#171c24;background:#fffaf5ee;padding:24px;border-radius:16px}
+.cf-copy h1{font:500 clamp(32px,5vw,64px)/1.15 Georgia,"Songti SC",serif;margin:12px 0}
+.cf-grid{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:24px 0}
+.cf-grid>*{grid-column:span 24;min-width:0}
+@media(min-width:768px){.cf-grid>.cf-main{grid-column:span 16;margin-right:24px}.cf-grid>.cf-side{grid-column:span 8}}
+.cf-copy button{min-height:44px;padding:0 20px;border:0;border-radius:24px;background:#171c24;color:white;cursor:pointer}
+.cf-copy button:focus-visible{outline:3px solid #244a73;outline-offset:4px}

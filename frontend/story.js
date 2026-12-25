@@ -2,7 +2,8 @@
 function inputs(n){return Array.isArray(n.inputs)?n.inputs:n.from?[n.from]:[]}
 function setInputs(n,ids,list=nodes){
   if(n.kind==='output'&&n.channel>=ids.length)n.channel=0
-  if(n.followJob&&!ids.some(k=>list.find(a=>a.id===k&&isWriter(a))))delete n.followJob
+  if(n.followJob&&!ids.some(k=>list.find(a=>a.id===k&&(isWriter(a)||a.kind==='split'))))delete n.followJob
+  if(n.followSplit&&!ids.some(k=>list.find(a=>a.id===k&&a.kind==='split')))delete n.followSplit
   n.inputs=[...new Set(ids)]
   if(n.kind==='tailFrame'&&n.frameInput!==n.inputs[0])clearFrame(n)
   const refs=n.inputs.map(k=>list.find(a=>a.id===k))

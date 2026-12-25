@@ -23,10 +23,7 @@ function uploadAsset(int $uid, string $kind, array $file): array {
     check($size!==false && $size>0,'文件为空或无法读取');
     $max=$kind==='image'?16:100;
     check($size <= $max*1024*1024, "文件不能超过 {$max} MB");
-    $mime=null;
-    if(class_exists('finfo')){
-        $mime=(new finfo(FILEINFO_MIME_TYPE))->file($tmp);
-    }
+    $mime = detectMimeFromFile($tmp, '') ?: null;
     if($kind==='image'){
         check(function_exists('getimagesize'),'PHP 未启用 getimagesize，无法校验图片');
         $info=@getimagesize($tmp);
@@ -69,4 +66,273 @@ function imageAsset(int $uid, array $step): ?int {
     $id=(int)$step['assetSource'];
     check((bool)query("SELECT id FROM jobs WHERE id=? AND owner=? AND board=0 AND node='asset' AND kind='image' AND state='done'", $id,$uid)->fetchColumn(), '请重新加载图片素材');
     return $id;
+}
+
+function listUserAssets(int $uid): array {
+    check($uid > 0, '请先登录');
+    $rows = query(
+        "SELECT j.id, j.board, j.node, j.kind, j.prompt, j.ratio, j.duration, j.local_media, j.created_at, b.title AS board_title
+         FROM jobs j
+         LEFT JOIN boards b ON b.id = j.board
+         WHERE j.owner = ? AND j.state = 'done' AND j.kind IN ('image', 'video', 'audio')
+         ORDER BY j.id DESC LIMIT 120",
+        $uid
+    )->fetchAll();
+    foreach ($rows as &$r) {
+        $isUpload = ((int)$r['board'] === 0 && (string)$r['node'] === 'asset');
+        $isMerged = ((string)$r['node'] === 'merged');
+        $r['source'] = $isUpload ? 'upload' : ($isMerged ? 'merged' : 'generated');
+    }
+    unset($r);
+    return $rows;
+}
+
+function findFfmpegBin(): ?string {
+    $candidates = [];
+    $cfg = trim((string)(getenv('MUSE_FFMPEG_BIN') ?: appConfig('ffmpeg_bin', '')));
+    if ($cfg !== '') $candidates[] = $cfg;
+    if (PHP_OS_FAMILY === 'Windows') {
+        $candidates[] = 'ffmpeg.exe';
+    } else {
+        $candidates[] = '/usr/bin/ffmpeg';
+        $candidates[] = '/usr/local/bin/ffmpeg';
+        $candidates[] = '/www/server/ffmpeg/bin/ffmpeg';
+        $candidates[] = '/opt/homebrew/bin/ffmpeg';
+        $candidates[] = 'ffmpeg';
+    }
+    foreach (array_unique($candidates) as $bin) {
+        if ($bin === 'ffmpeg' || $bin === 'ffmpeg.exe') {
+            $probe = runProcessCommand([$bin, '-version'], 6);
+            if ($probe['ok']) return $bin;
+            continue;
+        }
+        if (is_file($bin) && is_executable($bin)) return $bin;
+    }
+    return null;
+}
+
+function runProcessCommand(array $cmd, int $timeoutSec = 180): array {
+    if (function_exists('proc_open')) {
+        $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $proc = @proc_open($cmd, $spec, $pipes, __DIR__);
+        if (!is_resource($proc)) return ['ok' => false, 'code' => -1, 'stderr' => 'proc_open 失败'];
+        fclose($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        $stdout = '';
+        $stderr = '';
+        $deadline = microtime(true) + $timeoutSec;
+        while (true) {
+            $status = proc_get_status($proc);
+            $stdout .= (string)stream_get_contents($pipes[1]);
+            $stderr .= (string)stream_get_contents($pipes[2]);
+            if (!$status['running']) break;
+            if (microtime(true) > $deadline) {
+                @proc_terminate($proc, 9);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                @proc_close($proc);
+                return ['ok' => false, 'code' => -2, 'stderr' => '合并超时'];
+            }
+            usleep(50000);
+        }
+        $stdout .= (string)stream_get_contents($pipes[1]);
+        $stderr .= (string)stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = $status['exitcode'] ?? @proc_close($proc);
+        if (!is_int($code) || $code < 0) $code = @proc_close($proc);
+        return ['ok' => $code === 0, 'code' => (int)$code, 'stdout' => $stdout, 'stderr' => $stderr];
+    }
+    if (function_exists('exec')) {
+        $escaped = implode(' ', array_map('escapeshellarg', $cmd)) . ' 2>&1';
+        $lines = [];
+        $code = 0;
+        @exec($escaped, $lines, $code);
+        return ['ok' => $code === 0, 'code' => (int)$code, 'stdout' => '', 'stderr' => implode("\n", $lines)];
+    }
+    return ['ok' => false, 'code' => -3, 'stderr' => 'PHP 未启用 proc_open/exec'];
+}
+
+function mediaHasAudioStream(string $ffmpeg, string $filePath): bool {
+    $res = runProcessCommand([$ffmpeg, '-hide_banner', '-i', $filePath], 12);
+    return preg_match('/Stream #\d+:\d+[^:]*:\s*Audio:/i', (string)($res['stderr'] ?? '')) === 1;
+}
+
+function ensureLocalJobVideo(array $job): string {
+    if (!empty($job['local_media'])) {
+        $local = localMediaFile((string)$job['local_media']);
+        if (is_file($local) && filesize($local) > 0) return $local;
+    }
+    check(!empty($job['media']), '分镜任务 #' . $job['id'] . ' 媒体文件不可用');
+    $acc = !empty($job['account_id']) ? poolGet((int)$job['account_id']) : null;
+    if (!$acc) {
+        $acc = ['mode' => 'muse_api', 'base_url' => getenv('MUSE_URL') ?: 'http://127.0.0.1:18610', 'api_key' => getenv('MUSE_KEY') ?: '', 'cookie' => '', 'proxy' => ''];
+    }
+    $localName = museDownloadMedia($acc, (string)$job['media'], (int)$job['id'], 'video');
+    query('UPDATE jobs SET local_media=? WHERE id=?', $localName, (int)$job['id']);
+    return localMediaFile($localName);
+}
+
+function mergeWorkflowVideos(int $uid, int $boardId, array $jobIds, string $title = ''): array {
+    check($uid > 0 && $boardId > 0, '请先保存工作流');
+    $board = query('SELECT id, title FROM boards WHERE id=? AND owner=?', $boardId, $uid)->fetch();
+    check((bool)$board, '工作流不存在或无权限');
+    $cleanIds = [];
+    foreach ($jobIds as $jid) {
+        $n = (int)$jid;
+        if ($n > 0 && !in_array($n, $cleanIds, true)) $cleanIds[] = $n;
+    }
+    check(count($cleanIds) >= 1 && count($cleanIds) <= 30, '请选择 1–30 个已完成的分镜视频');
+
+    $paths = [];
+    $rawDuration = 0;
+    $ratio = '16:9';
+    foreach ($cleanIds as $jid) {
+        $job = query("SELECT id, kind, ratio, duration, media, local_media, account_id FROM jobs WHERE id=? AND owner=? AND board=? AND kind='video' AND state='done'", $jid, $uid, $boardId)->fetch();
+        check((bool)$job, '分镜视频 #' . $jid . ' 未完成或不存在');
+        $paths[] = ensureLocalJobVideo($job);
+        $rawDuration += max(1, (int)($job['duration'] ?? 10));
+        if (!empty($job['ratio'])) $ratio = (string)$job['ratio'];
+    }
+
+    $boardTitle = trim($title) !== '' ? trim($title) : (string)$board['title'];
+    $segCount = count($paths);
+    $summary = $boardTitle . ' · ' . ($segCount > 1 ? "共 {$segCount} 段分镜自动合并（{$rawDuration}秒）" : "完整成片（{$rawDuration}秒）");
+    $token = bin2hex(random_bytes(16));
+    $outName = 'merged_' . $token . '.mp4';
+    $outPath = localMediaFile($outName);
+
+    if ($segCount === 1) {
+        check(@copy($paths[0], $outPath) && is_file($outPath) && filesize($outPath) > 0, '生成成片副本失败，请检查媒体目录写入权限');
+    } else {
+        $ffmpeg = findFfmpegBin();
+        if ($ffmpeg === null) {
+            return [
+                'needs_client_merge' => true,
+                'job_ids' => $cleanIds,
+                'duration' => $rawDuration,
+                'ratio' => $ratio,
+                'title' => $boardTitle,
+                'reason' => '服务器未安装 ffmpeg 或禁用了命令执行，切换浏览器端自动合成',
+            ];
+        }
+        $listFile = dirname($outPath) . '/concat_' . $token . '.txt';
+        $listLines = [];
+        foreach ($paths as $p) {
+            $listLines[] = "file '" . str_replace("'", "'\\''", str_replace('\\', '/', $p)) . "'";
+        }
+        check(@file_put_contents($listFile, implode("\n", $listLines) . "\n") !== false, '无法写入合并临时清单');
+        try {
+            $res = runProcessCommand([$ffmpeg, '-y', '-f', 'concat', '-safe', '0', '-i', $listFile, '-c', 'copy', '-movflags', '+faststart', $outPath], 120);
+            if (!$res['ok'] || !is_file($outPath) || filesize($outPath) < 1024) {
+                @unlink($outPath);
+                // Fallback: normalized re-encode concat (handles mixed resolutions/fps/audio)
+                [$tw, $th] = match ($ratio) {
+                    '9:16' => [720, 1280],
+                    '1:1' => [720, 720],
+                    default => [1280, 720],
+                };
+                $audioFlags = array_map(static fn(string $p): bool => mediaHasAudioStream($ffmpeg, $p), $paths);
+                $anyAudio = in_array(true, $audioFlags, true);
+                $cmd = [$ffmpeg, '-y'];
+                foreach ($paths as $p) {
+                    $cmd[] = '-i';
+                    $cmd[] = $p;
+                }
+                $filters = [];
+                $concatInputs = '';
+                foreach ($paths as $idx => $_) {
+                    $filters[] = "[{$idx}:v]scale={$tw}:{$th}:force_original_aspect_ratio=decrease,pad={$tw}:{$th}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[v{$idx}]";
+                    if ($anyAudio) {
+                        if ($audioFlags[$idx]) {
+                            $filters[] = "[{$idx}:a]aformat=sample_rates=44100:channel_layouts=stereo[a{$idx}]";
+                        } else {
+                            $filters[] = "anullsrc=r=44100:cl=stereo:d=1[a{$idx}]";
+                        }
+                        $concatInputs .= "[v{$idx}][a{$idx}]";
+                    } else {
+                        $concatInputs .= "[v{$idx}]";
+                    }
+                }
+                if ($anyAudio) {
+                    $filters[] = "{$concatInputs}concat=n={$segCount}:v=1:a=1[vout][aout]";
+                    array_push($cmd, '-filter_complex', implode(';', $filters), '-map', '[vout]', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', $outPath);
+                } else {
+                    $filters[] = "{$concatInputs}concat=n={$segCount}:v=1:a=0[vout]";
+                    array_push($cmd, '-filter_complex', implode(';', $filters), '-map', '[vout]', '-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-movflags', '+faststart', $outPath);
+                }
+                $res = runProcessCommand($cmd, 240);
+                if (!$res['ok'] || !is_file($outPath) || filesize($outPath) < 1024) {
+                    @unlink($outPath);
+                    return [
+                        'needs_client_merge' => true,
+                        'job_ids' => $cleanIds,
+                        'duration' => $rawDuration,
+                        'ratio' => $ratio,
+                        'title' => $boardTitle,
+                        'reason' => '服务端合并失败，切换浏览器端自动合成',
+                    ];
+                }
+            }
+        } finally {
+            @unlink($listFile);
+        }
+    }
+
+    $storedDuration = min(255, max(1, $rawDuration));
+    query(
+        "INSERT INTO jobs(owner, board, node, token, kind, prompt, ratio, duration, cost, state, local_media) VALUES(?, ?, 'merged', ?, 'video', ?, ?, ?, 0, 'done', ?)",
+        $uid, $boardId, $token, $summary, $ratio, $storedDuration, $outName
+    );
+    $newId = (int)db()->lastInsertId();
+    return [
+        'ok' => true,
+        'id' => $newId,
+        'local_media' => $outName,
+        'duration' => $rawDuration,
+        'segments' => $segCount,
+        'prompt' => $summary,
+    ];
+}
+
+function uploadMergedVideo(int $uid, int $boardId, int $duration, string $title, array $file): array {
+    check($uid > 0 && $boardId > 0, '参数无效');
+    $board = query('SELECT id, title FROM boards WHERE id=? AND owner=?', $boardId, $uid)->fetch();
+    check((bool)$board, '工作流不存在或无权限');
+    $error = $file['error'] ?? -1;
+    check($error === UPLOAD_ERR_OK, '合并成片上传失败，请检查服务器上传大小限制');
+    $tmp = $file['tmp_name'] ?? '';
+    check(is_string($tmp) && is_uploaded_file($tmp), '上传临时文件无效');
+    $size = @filesize($tmp);
+    check($size !== false && $size > 0 && $size <= 200 * 1024 * 1024, '成片大小需在 1B–200MB 之间');
+    $mime = detectMimeFromFile($tmp, '');
+    $extMap = ['video/mp4' => 'mp4', 'video/webm' => 'webm'];
+    $ext = $extMap[$mime] ?? null;
+    if ($ext === null) {
+        $origExt = strtolower(pathinfo((string)($file['name'] ?? ''), PATHINFO_EXTENSION));
+        if (in_array($origExt, ['mp4', 'webm'], true)) $ext = $origExt;
+    }
+    check($ext !== null, '成片仅支持 MP4 或 WebM 格式');
+    $token = bin2hex(random_bytes(16));
+    $name = 'merged_' . $token . '.' . $ext;
+    $path = localMediaFile($name);
+    check(is_writable(dirname($path)), '媒体目录不可写');
+    $boardTitle = trim($title) !== '' ? trim($title) : (string)$board['title'];
+    $storedDur = min(255, max(1, $duration));
+    $summary = $boardTitle . " · 分镜自动合并完整成片（{$duration}秒）";
+    beginWriteTransaction();
+    query(
+        "INSERT INTO jobs(owner, board, node, token, kind, prompt, ratio, duration, cost, state, local_media) VALUES(?, ?, 'merged', ?, 'video', ?, '16:9', ?, 0, 'done', ?)",
+        $uid, $boardId, $token, $summary, $storedDur, $name
+    );
+    $newId = (int)db()->lastInsertId();
+    check(@move_uploaded_file($tmp, $path), '成片保存失败');
+    try {
+        db()->commit();
+    } catch (Throwable $e) {
+        @unlink($path);
+        throw $e;
+    }
+    return ['ok' => true, 'id' => $newId, 'ext' => $ext, 'prompt' => $summary];
 }

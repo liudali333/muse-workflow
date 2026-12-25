@@ -21,11 +21,14 @@ function mapHeaderColor(n){
   if(n.kind==='text')return '#4a3d27'
   if(n.kind==='output')return '#214c33'
   if(n.kind==='tailFrame')return '#363366'
+  if(n.kind==='split')return '#1f4956'
+  if(n.kind==='plan')return '#3b4a2b'
   if(n.kind.startsWith('load'))return '#3d2d61'
   return '#313746'
 }
 function drawMap(){
   mapFrame=0
+  if($('#miniMapBox')?.hidden)return
   const w=mini.clientWidth,h=mini.clientHeight,r=devicePixelRatio||1
   if(!w||!h)return
   mini.width=w*r;mini.height=h*r
@@ -35,18 +38,37 @@ function drawMap(){
     const card=cardOf(n)
     return {n,idx,card,x:n.x,y:n.y,w:card.offsetWidth,h:card.offsetHeight}
   })
+  const grpList=typeof groups!=='undefined'&&Array.isArray(groups)?groups:[]
   projection=null
   if(!blocks.length){
     c.fillStyle='#8b95a7';c.font='12px system-ui';c.textAlign='center';c.fillText('添加节点后可预览与定位',w/2,h/2);return
   }
   const jobByNode=new Map()
   for(const j of (state?.jobs||[]))if(!jobByNode.has(j.node))jobByNode.set(j.node,j)
-  const l=Math.min(...blocks.map(b=>b.x))-40,t=Math.min(...blocks.map(b=>b.y))-40
-  const dx=Math.max(...blocks.map(b=>b.x+b.w))+40-l,dy=Math.max(...blocks.map(b=>b.y+b.h))+40-t
+  const xs=[...blocks.map(b=>b.x),...grpList.map(g=>g.x)]
+  const ys=[...blocks.map(b=>b.y),...grpList.map(g=>g.y)]
+  const x2s=[...blocks.map(b=>b.x+b.w),...grpList.map(g=>g.x+g.w)]
+  const y2s=[...blocks.map(b=>b.y+b.h),...grpList.map(g=>g.y+g.h)]
+  const l=Math.min(...xs)-40,t=Math.min(...ys)-40
+  const dx=Math.max(...x2s)+40-l,dy=Math.max(...y2s)+40-t
   const k=Math.min((w-16)/dx,(h-16)/dy,.32),ox=(w-dx*k)/2-l*k,oy=(h-dy*k)/2-t*k
   projection={blocks,k,ox,oy}
   c.save()
   c.translate(ox,oy);c.scale(k,k)
+
+  // 0. Draw subtle translucent group backdrops (ComfyUI style)
+  for(const g of grpList){
+    c.save()
+    roundRectPath(c,g.x,g.y,g.w,g.h,16)
+    c.fillStyle=g.color||'#244A73'
+    c.globalAlpha=.24
+    c.fill()
+    c.globalAlpha=.55
+    c.strokeStyle=g.color||'#244A73'
+    c.lineWidth=1.5/k
+    c.stroke()
+    c.restore()
+  }
 
   // 1. Draw smooth Bezier cables matching main canvas ports
   const byId=new Map(blocks.map(b=>[b.n.id,b]))
@@ -191,7 +213,17 @@ function drawMap(){
 function toggleRail(show){
   $('#rail').hidden=!show
   $('#queue').setAttribute('aria-expanded',String(show))
+  $('#queue').setAttribute('aria-pressed',String(show))
+  if(show&&compactScreen.matches)toggleMap(false)
   scheduleMap()
+}
+function toggleMap(show){
+  const box=$('#miniMapBox')
+  if(!box)return
+  box.hidden=!show
+  $('#toggleMap')?.setAttribute('aria-pressed',String(show))
+  if(show&&compactScreen.matches)toggleRail(false)
+  if(show)scheduleMap()
 }
 function locate(n){
   if(compactScreen.matches)toggleRail(false)
@@ -221,11 +253,14 @@ mini.onpointerdown=e=>{
 }
 new ResizeObserver(scheduleMap).observe(board)
 new ResizeObserver(scheduleMap).observe(mini)
-$('#mapFit').onclick=()=>{if(compactScreen.matches)toggleRail(false);fitView()}
+$('#mapFit').onclick=()=>{fitView()}
+$('#closeMap').onclick=()=>toggleMap(false)
+$('#toggleMap').onclick=()=>toggleMap($('#miniMapBox').hidden)
 $('#hideRail').onclick=()=>toggleRail(false)
 $('#queue').onclick=()=>toggleRail($('#rail').hidden)
-toggleRail(!compactScreen.matches)
-compactScreen.onchange=()=>toggleRail(!compactScreen.matches)
+toggleRail(false)
+toggleMap(!compactScreen.matches)
+compactScreen.onchange=()=>{if(compactScreen.matches){toggleRail(false);toggleMap(false)}}
 $('#syncJobs').onclick=safe(()=>refresh(true))
 const inProgress=j=>['queued','running','poll'].includes(j.state)
 function previewJob(j){
@@ -239,64 +274,80 @@ function previewJob(j){
 }
 $('#closePreview').onclick=()=>$('#preview').close()
 $('#preview').onclose=()=>{$('#viewer video, #viewer audio')?.pause();$('#viewer').replaceChildren()}
-function taskRow(j,n){
-  const row=el('div',{class:'task'})
+function mergedTaskRow(j){
+  const row=el('div',{class:'task mergedTask'})
   const top=el('div',{class:'jobTop'})
   row.append(top)
-  const name=n?'#'+(nodes.indexOf(n)+1)+' '+nodeTitle(n):labels[j.kind]
-  const target=btn(top,name+' · 任务 '+j.id,()=>locate(n))
-  target.disabled=!n;target.title=n?'定位至节点':'该节点已移除'
+  const label='🎬 完整成片 · #'+j.id
+  top.append(el('strong',{class:'mergedTitle'},label))
   top.append(el('small',{class:j.state},jobStateText[j.state]||j.state))
-  if(inProgress(j)){
-    const progress=el('progress',{'aria-label':jobStateText[j.state]})
-    row.append(progress)
-    if(j.state==='queued'){
-      const actions=el('div',{class:'jobActions'})
-      btn(actions,'取消排队并退分',async()=>{
-        if(!confirm('取消排队中的任务 #'+j.id+' 并退还 '+j.cost+' 积分？'))return
-        await api('job_cancel',{id:j.id})
-        toast('已取消排队，积分已退还')
-        await refresh()
-      },'sm danger')
-      row.append(actions)
-    }
-  }
   if(j.prompt)row.append(el('div',{class:'excerpt',title:j.prompt},j.prompt))
-  if(j.state==='queued'&&state.worker_alive===false){
-    row.append(el('div',{class:'jobError'},'未检测到 Worker 进程运行，请先启动 php backend/worker.php'))
-  }
   if(j.error)row.append(el('div',{class:'jobError'},j.error))
-  if(j.state==='done'&&j.kind==='text'){textResult(row,j,n);return row}
   if(j.state==='done'){
     const url=apiUrl('api.php?media='+j.id)
-    const media=el(j.kind==='image'?'img':'video')
-    if(j.kind==='video'){media.controls=true;media.preload='none';media.playsInline=true}
-    else {media.loading='lazy';media.alt=name;media.onclick=()=>previewJob(j)}
-    media.onerror=()=>media.replaceWith(el('small',{},'资源暂不可用'))
-    media.src=url
+    const media=el('video')
+    media.controls=true;media.preload='metadata';media.playsInline=true
+    media.onerror=()=>media.replaceWith(el('small',{},'成片暂不可用'))
+    media.src=url+'#t=0.001'
     const actions=el('div',{class:'jobActions'})
     btn(actions,'放大预览',()=>{media.pause?.();previewJob(j)},'sm')
-    actions.append(el('a',{href:url,download:'muse_'+j.id+jobExt(j)},'下载'))
+    const ext=j.local_media&&j.local_media.includes('.')?('.'+j.local_media.split('.').pop()):'.mp4'
+    actions.append(el('a',{href:url,download:'muse_full_'+j.id+ext},'下载完整成片'))
     row.append(media,actions)
   }
   return row
 }
+function workflowStatusRow(){
+  const running=typeof autoRunning!=='undefined'&&autoRunning
+  const merging=typeof mergingWorkflow!=='undefined'&&mergingWorkflow
+  if(!running&&!merging)return null
+  const row=el('div',{class:'task mergedTask mergedLive'})
+  const top=el('div',{class:'jobTop'})
+  top.append(el('strong',{class:'mergedTitle'},merging?'🎬 正在合并分镜成片':'▶ 工作流运行中'))
+  top.append(el('small',{class:'running'},merging?'合并中':'进行中'))
+  row.append(top)
+  const prog=el('progress',{'aria-label':merging?'正在合并':'运行中'})
+  const note=merging
+    ?(typeof mergeStatusText!=='undefined'&&mergeStatusText?mergeStatusText:'正在将所有已完成分镜合并为完整成片…')
+    :(typeof autoRunProgress!=='undefined'&&autoRunProgress.total?`第 ${autoRunProgress.step}/${autoRunProgress.total} 步 · ${autoRunProgress.label}（完成后自动合并成片）`:'工作流自动执行中，完成后将自动合并成片…')
+  row.append(prog,el('div',{class:'excerpt'},note))
+  return row
+}
 function renderJobs(){
-  const jobs=state?.jobs||[]
-  const active=jobs.filter(inProgress),done=jobs.filter(j=>j.state==='done')
+  const jobs=(state?.jobs||[]).filter(j=>j.node==='merged')
+  const liveRow=workflowStatusRow()
+  const activeCount=(liveRow?1:0)+jobs.filter(inProgress).length
+  const done=jobs.filter(j=>j.state==='done')
   $('#mapCount').textContent=nodes.length+' 个节点'
-  $('#counts').textContent=active.length+' 进行中 · '+done.length+' 已产出'
-  const rows=jobTab==='active'?active:jobTab==='done'?done:[...active,...jobs.filter(j=>!inProgress(j))]
+  $('#counts').textContent=(activeCount?activeCount+' 进行中 · ':'')+done.length+' 部成片'
+  const qDot=$('#queueDot')
+  if(qDot){
+    qDot.hidden=!activeCount&&!done.length
+    qDot.className=activeCount?'is-active':'is-done'
+  }
+  const rows=jobTab==='active'?jobs.filter(inProgress):jobTab==='done'?done:[...jobs.filter(inProgress),...jobs.filter(j=>!inProgress(j))]
   const old=new Map(Array.from(feed.children,a=>[a.dataset.key,a]))
   const keep=new Set()
-  rows.forEach((j,i)=>{
-    const n=find(j.node),key=JSON.stringify([id,j.id,j.state,j.error,j.attempts,n?.id,n?.title,nodes.indexOf(n),j.state==='queued'?!!state.worker_alive:null])
-    const row=old.get(key)||taskRow(j,n)
+  let idx=0
+  if(liveRow&&(jobTab==='all'||jobTab==='active')){
+    const liveKey='live:'+(typeof mergingWorkflow!=='undefined'&&mergingWorkflow?'m':'r')+':'+(typeof autoRunProgress!=='undefined'?autoRunProgress.step:0)+':'+(typeof mergeStatusText!=='undefined'?mergeStatusText:'')
+    const existingLive=old.get(liveKey)||liveRow
+    existingLive.dataset.key=liveKey;keep.add(existingLive)
+    if(feed.children[idx]!==existingLive)feed.insertBefore(existingLive,feed.children[idx]||null)
+    idx++
+  }
+  rows.forEach(j=>{
+    const key=JSON.stringify(['merged',id,j.id,j.state,j.error,j.local_media,j.prompt])
+    const row=old.get(key)||mergedTaskRow(j)
     row.dataset.key=key;keep.add(row)
-    if(feed.children[i]!==row)feed.insertBefore(row,feed.children[i]||null)
+    if(feed.children[idx]!==row)feed.insertBefore(row,feed.children[idx]||null)
+    idx++
   })
   for(const row of old.values())if(!keep.has(row))row.remove()
-  if(!rows.length)feed.replaceChildren(el('div',{class:'empty'},jobTab==='active'?'没有进行中的任务':jobTab==='done'?'暂无生成结果':'运行节点后，在这里查看进度和结果'))
+  if(!idx){
+    const msg=jobTab==='active'?'当前没有运行中的工作流':jobTab==='done'?'工作流全部完成后，自动合并的完整成片将展示在这里':'工作流完成后，分镜自动合并的完整成片将展示在这里（单个分镜素材请在左侧「资产」预览）'
+    feed.replaceChildren(el('div',{class:'empty'},msg))
+  }
 }
 for(const tab of document.querySelectorAll('#jobTabs button'))tab.onclick=()=>{
   jobTab=tab.dataset.tab
@@ -350,6 +401,9 @@ function importWorkflow(data){
     n.ratio=['16:9','9:16','1:1'].includes(a.ratio)?a.ratio:'16:9'
     if(a.kind==='output'&&Number.isInteger(a.channel)&&a.channel>=0&&a.channel<Math.max(1,inputs(n).length))n.channel=a.channel
     if(a.generator===true)n.generator=true
+    if(a.bypassed===true)n.bypassed=true
+    if(Array.isArray(a.shots))n.shots=a.shots
+    if(typeof a.splitKey==='string'&&a.splitKey.trim())n.splitKey=a.splitKey.trim()
     if(Number.isSafeInteger(a.assetNo))n.assetNo=a.assetNo
     if(!a.title)delete n.title
     if(Number.isSafeInteger(a.modelId)&&a.modelId>0)n.modelId=a.modelId
@@ -359,7 +413,7 @@ function importWorkflow(data){
   })
   validateImportedGraph(list)
   beginTab()
-  stamp++;nodes=list;id=version=0;dirty=true;selected.clear();state.jobs=[]
+  stamp++;nodes=list;if(typeof loadGroupsFromData==='function')loadGroupsFromData(source,data.groups);id=version=0;dirty=true;selected.clear();state.jobs=[]
   $('#title').value=typeof data.title==='string'&&new TextEncoder().encode(data.title).length<=80&&data.title.trim()?data.title:'导入的工作流'
   $('#shared').checked=false
   $('#modal').close();draw();fitView();syncTabs()
@@ -377,7 +431,9 @@ $('#flowFile').onchange=safe(async e=>{
 $('#exportFlow').onclick=()=>{
   if(!nodes.length)return toast('请先添加节点')
   const title=$('#title').value
-  const url=URL.createObjectURL(new Blob([JSON.stringify({title,nodes},(k,v)=>['assetId','filename','frameInput','frameSource'].includes(k)?undefined:v,2)],{type:'application/json'}))
+  if(typeof syncGroupsIntoNodes==='function')syncGroupsIntoNodes(nodes)
+  const payload={title,nodes,groups:typeof groups!=='undefined'?groups:[]}
+  const url=URL.createObjectURL(new Blob([JSON.stringify(payload,(k,v)=>['assetId','filename','frameInput','frameSource'].includes(k)?undefined:v,2)],{type:'application/json'}))
   el('a',{href:url,download:(title||'工作流')+'.json'}).click()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
 }

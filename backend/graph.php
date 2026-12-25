@@ -5,6 +5,8 @@ function checkPort(array $a, array $b): void {
     $writer = static fn(array $v): bool => $v['kind']==='text' && (!empty($v['generator']) || !empty($v['modelId']));
     $type = match ($a['kind']) {
         'text' => $writer($a) ? 'written' : 'prompt',
+        'plan' => 'prompt',
+        'split' => 'written',
         'subject' => 'prompt',
         'loadImage','tailFrame' => 'image',
         'image' => 'frame',
@@ -14,6 +16,7 @@ function checkPort(array $a, array $b): void {
     };
     $allowed = match ($b['kind']) {
         'text' => $writer($b) ? ['prompt'] : ['image','written','audio','video'],
+        'split' => ['written','prompt'],
         'image' => ['prompt','image'],
         'video' => ['prompt','image','frame'],
         'tailFrame','timeline' => ['video'],
@@ -35,7 +38,7 @@ function graph(array $nodes): array {
             is_array($n)
             && is_string($n['id'] ?? null) && preg_match('/^n[a-z0-9]{1,36}$/D', $n['id'])
             && !isset($map[$n['id']])
-            && in_array($n['kind'] ?? null, ['text', 'image', 'video', 'audio', 'subject', 'timeline', 'loadImage', 'loadAudio', 'loadVideo', 'output', 'tailFrame'], true)
+            && in_array($n['kind'] ?? null, ['text', 'plan', 'image', 'video', 'audio', 'subject', 'timeline', 'loadImage', 'loadAudio', 'loadVideo', 'output', 'tailFrame', 'split'], true)
             && is_string($n['text'] ?? null) && strlen($n['text']) <= 16000
             && is_string($n['from'] ?? null)
             && in_array($n['ratio'] ?? null, ['16:9', '9:16', '1:1'], true)
@@ -105,6 +108,9 @@ function graph(array $nodes): array {
         if ($n['kind']==='tailFrame') {
             check(count($refs)<=1 && (!$refs || in_array($map[$refs[0]]['kind'],['video','loadVideo'],true)), '提取尾帧仅支持视频输入');
         }
+        if ($n['kind']==='split') {
+            check(count($refs)<=1 && (!$refs || $map[$refs[0]]['kind']==='text'), '分镜分配节点仅支持连接 1 个文本模型或总稿节点');
+        }
         if (in_array($n['kind'],['image','video'],true)) {
             $prompt='';$frame='';
             foreach ($refs as $source) {
@@ -157,6 +163,7 @@ function plan(array $map, string $id): array {
         $visited[$id] = true;
         $n = $map[$id] ?? null;
         check($n !== null);
+        check(empty($n['bypassed']), '节点「' . ($n['title'] ?? $n['id']) . '」已设为跳过（按 Ctrl+B 或打开分组开关后再运行）');
         if ($n['kind'] === 'text' && $list) break;
         unset($n['assetSource'], $n['mentionOnly']);
         $images=[];
@@ -177,7 +184,7 @@ function plan(array $map, string $id): array {
         }
         if ($n['kind'] === 'text') {
             $parts=[];
-            foreach ($n['inputs'] ?? [] as $k) if ($map[$k]['kind']==='text') $parts[]=$map[$k]['text'];
+            foreach ($n['inputs'] ?? [] as $k) if (in_array($map[$k]['kind'], ['text', 'plan'], true)) $parts[]=$map[$k]['text'];
             $parts[]=$n['text'];
             $n['prompt']=trim(implode("\n",$parts));
             check((!empty($n['modelId']) || !empty($n['generator'])) && $n['prompt'] !== '' && strlen($n['prompt'])<=32000, '请选择文字模型并填写提示词');
@@ -192,7 +199,7 @@ function plan(array $map, string $id): array {
             $parts = [];
             foreach ($n['inputs'] as $ref) {
                 $a = $map[$ref];
-                if (in_array($a['kind'], ['text','subject'], true) || in_array($a['role'] ?? '', ['scene','product'], true)) {
+                if (in_array($a['kind'], ['text','plan','subject'], true) || in_array($a['role'] ?? '', ['scene','product'], true)) {
                     $parts[] = $a['text'];
                 }
             }

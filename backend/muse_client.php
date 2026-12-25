@@ -267,11 +267,18 @@ function museCheckAccount(array $account): array {
         return ['ok' => true, 'message' => 'API 节点可用'];
     } catch (MuseApiException $e) {
         $message = museCheckFailure($res ?? null, $detailReason);
-        $newStatus = $e->kind === 'rate_limit' ? 'cooldown' : 'invalid';
-        query(
-            'UPDATE muse_accounts SET status=?, last_error=?, last_check_at=' . nowSql() . ' WHERE id=?',
-            $newStatus, $message, $id
-        );
+        if ($e->kind === 'auth') {
+            query(
+                "UPDATE muse_accounts SET status='invalid', cooldown_until=NULL, last_error=?, last_check_at=" . nowSql() . ' WHERE id=?',
+                $message, $id
+            );
+        } else {
+            $cooldownSec = $e->kind === 'rate_limit' ? 300 : 60;
+            query(
+                "UPDATE muse_accounts SET status='cooldown', cooldown_until=" . futureSql($cooldownSec) . ', last_error=?, last_check_at=' . nowSql() . ' WHERE id=?',
+                $message, $id
+            );
+        }
         return ['ok' => false, 'message' => $message, 'kind' => $e->kind];
     }
 }
@@ -347,7 +354,7 @@ function museRunNodeDriver(array $account, array $payload): array {
 function sourceImageData(string $sourceLocalPath): string {
     $bytes = file_get_contents($sourceLocalPath);
     check($bytes !== false && $bytes !== '', '上游参考图读取失败');
-    $mime = (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes);
+    $mime = detectMimeFromBytes($bytes);
     check(in_array($mime, ['image/png','image/jpeg','image/webp'], true), '参考图格式不支持');
     return 'data:'.$mime.';base64,'.base64_encode($bytes);
 }
@@ -442,7 +449,7 @@ function museSubmitJob(array $account, array $job, ?string $sourceLocalPath = nu
         if ($bytes === false || $bytes === '') {
             throw new MuseApiException('图片模型返回了无效的 Base64 数据', 'transient');
         }
-        $mime = (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes) ?: '';
+        $mime = detectMimeFromBytes($bytes);
         $ext = extFromMime($mime, '');
         if (!in_array($ext, ['png', 'jpg', 'webp'], true)) {
             throw new MuseApiException('图片模型返回了不支持的图片类型：' . $mime, 'transient');
@@ -557,7 +564,7 @@ function museDownloadMedia(array $account, string $remoteUrl, int $jobId, string
         @unlink($tmp);
         throw new MuseApiException('下载媒体失败 HTTP ' . $code . ' ' . $err, museClassifyHttpError($code, $err));
     }
-    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($tmp) ?: $ctype;
+    $mime = detectMimeFromFile($tmp, $ctype);
     $fallback = $kind === 'video' ? 'mp4' : 'png';
     $ext = extFromMime($mime, $fallback);
     if (!in_array($ext, ['mp4', 'png', 'jpg', 'webp'], true)) {

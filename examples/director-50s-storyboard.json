@@ -1,0 +1,495 @@
+{
+  "title": "一句话导演分镜 · 50秒5段自动分配续接",
+  "nodes": [
+    {
+      "id": "n1",
+      "kind": "text",
+      "x": 0,
+      "y": 40,
+      "title": "① 故事一句话",
+      "text": "深夜雨后的重庆轻轨站，失散五年的青梅竹马在最后一班列车进站前意外重逢，却因为一封未寄出的旧信陷入两难。",
+      "inputs": [],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "n2",
+      "kind": "text",
+      "x": 0,
+      "y": 290,
+      "title": "② 导演分镜提示词",
+      "text": "你是一位电影级分镜导演。请根据「故事一句话」以及「分镜设计」节点指定的启用分镜与各自秒数，输出可直接用于 AI 生图与图生视频的完整分镜脚本（16:9 电影宽屏，35mm 胶片质感）。\n\n【严格按以下分块标记输出，系统将自动分配到下游节点】\n===人物A===\n（年龄、发型、五官、固定服装、气质、色调关键词，用于全程一致性）\n===人物B===\n（同上）\n===人物C===\n（关键配角或关键道具特写设定）\n===主场景===\n（时间、天气、建筑、灯光色温、地面反光、镜头景别，作为第1段首帧画面的生图提示词）\n===分镜1===\n===分镜2===\n（按「分镜设计」中启用的分镜编号依次输出：景别+运镜+人物动作+神态+环境动态+尾帧定格画面，确保尾帧自然衔接下一段；已关闭的分镜不要输出）",
+      "inputs": [],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "np",
+      "kind": "plan",
+      "x": 0,
+      "y": 560,
+      "title": "③ 分镜设计（开关与时长）",
+      "text": "【分镜排期与时长（由分镜设计节点自动生成，严格遵循）】\n- 启用分段数：5 段，总时长：50 秒\n- ===分镜1（0-10s）===：严格设计 10 秒画面与运镜，尾帧自然衔接下一启用分镜\n- ===分镜2（10-20s）===：严格设计 10 秒画面与运镜，尾帧自然衔接下一启用分镜\n- ===分镜3（20-30s）===：严格设计 10 秒画面与运镜，尾帧自然衔接下一启用分镜\n- ===分镜4（30-40s）===：严格设计 10 秒画面与运镜，尾帧自然衔接下一启用分镜\n- ===分镜5（40-50s）===：严格设计 10 秒画面与运镜，尾帧自然衔接下一启用分镜",
+      "shots": [
+        { "index": 1, "enabled": true, "duration": 10 },
+        { "index": 2, "enabled": true, "duration": 10 },
+        { "index": 3, "enabled": true, "duration": 10 },
+        { "index": 4, "enabled": true, "duration": 10 },
+        { "index": 5, "enabled": true, "duration": 10 }
+      ],
+      "inputs": [],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "n3",
+      "kind": "text",
+      "generator": true,
+      "x": 360,
+      "y": 290,
+      "title": "④ 导演文本模型",
+      "text": "",
+      "inputs": [
+        "n1",
+        "n2",
+        "np"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "n4",
+      "kind": "split",
+      "x": 720,
+      "y": 290,
+      "title": "⑤ 分镜分配（同步提示词与时长）",
+      "text": "",
+      "inputs": [
+        "n3"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nca",
+      "kind": "text",
+      "splitKey": "char_a",
+      "x": 1120,
+      "y": 640,
+      "title": "人物 A 设定（视觉锚点）",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ncia",
+      "kind": "image",
+      "x": 1480,
+      "y": 640,
+      "title": "人物 A 定妆参考图",
+      "text": "人物半身电影定妆照，柔和背景虚化，35mm 胶片颗粒，细节清晰",
+      "inputs": [
+        "nca"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ncb",
+      "kind": "text",
+      "splitKey": "char_b",
+      "x": 1120,
+      "y": 940,
+      "title": "人物 B 设定（视觉锚点）",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ncib",
+      "kind": "image",
+      "x": 1480,
+      "y": 940,
+      "title": "人物 B 定妆参考图",
+      "text": "人物半身电影定妆照，柔和背景虚化，35mm 胶片颗粒，细节清晰",
+      "inputs": [
+        "ncb"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ncc",
+      "kind": "text",
+      "splitKey": "char_c",
+      "x": 1120,
+      "y": 1240,
+      "title": "人物 C / 关键道具设定",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ncic",
+      "kind": "image",
+      "x": 1480,
+      "y": 1240,
+      "title": "人物 C / 道具参考图",
+      "text": "电影特写镜头，雨夜站台暖橙霓虹反光，35mm 胶片质感",
+      "inputs": [
+        "ncc"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nsc",
+      "kind": "text",
+      "splitKey": "scene",
+      "x": 1120,
+      "y": 320,
+      "title": "主场景设定（第1段首帧）",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nsci",
+      "kind": "image",
+      "x": 1480,
+      "y": 320,
+      "title": "主场景首帧关键帧（接视频1）",
+      "text": "",
+      "inputs": [
+        "nsc",
+        "nca"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ns1",
+      "kind": "text",
+      "splitKey": "shot_1",
+      "x": 1860,
+      "y": 40,
+      "title": "分镜 1（0–10s）",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nv1",
+      "kind": "video",
+      "x": 1860,
+      "y": 420,
+      "title": "视频 1（0–10s）",
+      "text": "",
+      "inputs": [
+        "ns1",
+        "nca",
+        "nsci"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nt1",
+      "kind": "tailFrame",
+      "x": 2220,
+      "y": 420,
+      "title": "提取尾帧 1 → 续接第2段",
+      "text": "",
+      "inputs": [
+        "nv1"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ns2",
+      "kind": "text",
+      "splitKey": "shot_2",
+      "x": 2580,
+      "y": 40,
+      "title": "分镜 2（10–20s）",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nv2",
+      "kind": "video",
+      "x": 2580,
+      "y": 420,
+      "title": "视频 2（10–20s）",
+      "text": "",
+      "inputs": [
+        "ns2",
+        "nca",
+        "ncb",
+        "nt1"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nt2",
+      "kind": "tailFrame",
+      "x": 2940,
+      "y": 420,
+      "title": "提取尾帧 2 → 续接第3段",
+      "text": "",
+      "inputs": [
+        "nv2"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ns3",
+      "kind": "text",
+      "splitKey": "shot_3",
+      "x": 3300,
+      "y": 40,
+      "title": "分镜 3（20–30s）",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nv3",
+      "kind": "video",
+      "x": 3300,
+      "y": 420,
+      "title": "视频 3（20–30s）",
+      "text": "",
+      "inputs": [
+        "ns3",
+        "nca",
+        "ncb",
+        "ncc",
+        "nt2"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nt3",
+      "kind": "tailFrame",
+      "x": 3660,
+      "y": 420,
+      "title": "提取尾帧 3 → 续接第4段",
+      "text": "",
+      "inputs": [
+        "nv3"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ns4",
+      "kind": "text",
+      "splitKey": "shot_4",
+      "x": 4020,
+      "y": 40,
+      "title": "分镜 4（30–40s）",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nv4",
+      "kind": "video",
+      "x": 4020,
+      "y": 420,
+      "title": "视频 4（30–40s）",
+      "text": "",
+      "inputs": [
+        "ns4",
+        "nca",
+        "ncb",
+        "nt3"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nt4",
+      "kind": "tailFrame",
+      "x": 4380,
+      "y": 420,
+      "title": "提取尾帧 4 → 续接第5段",
+      "text": "",
+      "inputs": [
+        "nv4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "ns5",
+      "kind": "text",
+      "splitKey": "shot_5",
+      "x": 4740,
+      "y": 40,
+      "title": "分镜 5（40–50s）",
+      "text": "",
+      "inputs": [
+        "n4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nv5",
+      "kind": "video",
+      "x": 4740,
+      "y": 420,
+      "title": "视频 5（40–50s）",
+      "text": "",
+      "inputs": [
+        "ns5",
+        "nca",
+        "ncb",
+        "nt4"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    },
+    {
+      "id": "nout",
+      "kind": "output",
+      "x": 5100,
+      "y": 420,
+      "title": "成片 5 段汇总预览",
+      "text": "",
+      "inputs": [
+        "nv1",
+        "nv2",
+        "nv3",
+        "nv4",
+        "nv5"
+      ],
+      "ratio": "16:9",
+      "duration": 10,
+      "from": ""
+    }
+  ],
+  "groups": [
+    {
+      "id": "g_director",
+      "title": "导演编剧、分镜设计与分配",
+      "x": -32,
+      "y": -28,
+      "w": 1068,
+      "h": 980,
+      "color": "#244A73"
+    },
+    {
+      "id": "g_assets",
+      "title": "角色定妆与主场景设定",
+      "x": 1088,
+      "y": 252,
+      "w": 710,
+      "h": 1280,
+      "color": "#235347"
+    },
+    {
+      "id": "g_shot1",
+      "title": "分镜 1（0–10s）",
+      "x": 1828,
+      "y": -28,
+      "w": 698,
+      "h": 760,
+      "color": "#5a4526"
+    },
+    {
+      "id": "g_shot2",
+      "title": "分镜 2（10–20s）",
+      "x": 2548,
+      "y": -28,
+      "w": 698,
+      "h": 760,
+      "color": "#4b3563"
+    },
+    {
+      "id": "g_shot3",
+      "title": "分镜 3（20–30s）",
+      "x": 3268,
+      "y": -28,
+      "w": 698,
+      "h": 760,
+      "color": "#244A73"
+    },
+    {
+      "id": "g_shot4",
+      "title": "分镜 4（30–40s）",
+      "x": 3988,
+      "y": -28,
+      "w": 698,
+      "h": 760,
+      "color": "#6b3340"
+    },
+    {
+      "id": "g_shot5",
+      "title": "分镜 5（40–50s · 成片）",
+      "x": 4708,
+      "y": -28,
+      "w": 706,
+      "h": 760,
+      "color": "#235347"
+    }
+  ]
+}

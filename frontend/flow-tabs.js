@@ -5,7 +5,10 @@ function guardFlow(){
   if(savingFlow||busy)throw Error('提交中，请稍后切换工作流')
 }
 function snapshotFlow(){
-  if(activeFlow)Object.assign(activeFlow,{title:$('#title').value,nodes,id,version,dirty,z,panX,panY,jobs:state.jobs})
+  if(activeFlow){
+    if(typeof syncGroupsIntoNodes==='function')syncGroupsIntoNodes(nodes)
+    Object.assign(activeFlow,{title:$('#title').value,nodes,groups:typeof groups!=='undefined'?groups:[],id,version,dirty,shared:$('#shared').checked,z,panX,panY,jobs:state.jobs})
+  }
 }
 function beginTab(){
   guardFlow();snapshotFlow()
@@ -23,7 +26,8 @@ function activateFlow(t,restoring=false){
   guardFlow();snapshotFlow()
   activeFlow=t;stamp++;selected.clear();link=''
   ;({nodes,id,version,dirty,z,panX,panY}=t)
-  state.jobs=t.jobs;$('#title').value=t.title;$('#shared').checked=false
+  if(typeof loadGroupsFromData==='function')loadGroupsFromData(nodes,t.groups)
+  state.jobs=t.jobs;$('#title').value=t.title;$('#shared').checked=!!t.shared
   draw();paintView();results();renderPanel();syncTabs()
   if(!restoring)safe(()=>refresh())()
 }
@@ -45,7 +49,7 @@ function syncTabs(){
   tabStrip.replaceChildren()
   for(const t of flowTabs){
     const item=el('div',{class:'flowTab'+(t.dirty?' dirty':''),draggable:'true'})
-    const label=t.title.trim()||'未命名工作流'
+    const label=(t.shared?'[模板] ':'')+(t.title.trim()||'未命名工作流')
     const tab=btn(item,label,()=>activateFlow(t))
     tab.title=label+(t.dirty?'（未保存）':'');tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(t===activeFlow))
     const close=btn(item,'×',()=>closeFlow(t))
@@ -73,11 +77,11 @@ function rememberWorkspace(){
   if(exitingFlow||!workspaceOwner||!activeFlow||!state)return false
   try{
     snapshotFlow()
-    const tabs=flowTabs.map(({title,nodes,id,version,dirty,z,panX,panY})=>
-      ({title,nodes,id,version,dirty,z,panX,panY}))
+    const tabs=flowTabs.map(({title,nodes,id,version,dirty,shared,z,panX,panY})=>
+      ({title,nodes,id,version,dirty,shared:!!shared,z,panX,panY}))
     sessionStorage.setItem(workspaceKey(),JSON.stringify({
       tabs,active:flowTabs.indexOf(activeFlow),panel:currentPanel,folded:drawer.hidden,
-      search:searchBox.value,rail:!$('#rail').hidden,jobTab,scroll:feed.scrollTop,
+      search:searchBox.value,rail:!$('#rail').hidden,miniMap:!$('#miniMapBox')?.hidden,jobTab,scroll:feed.scrollTop,
       selection:[...selected],dock:$('#flowDock').scrollLeft
     }))
     return true
@@ -95,11 +99,12 @@ async function restoreWorkspace(){
     if(!saved?.tabs?.length)return false
     const tabs=saved.tabs.filter(t=>Array.isArray(t.nodes)&&typeof t.title==='string'&&
       [t.z,t.panX,t.panY].every(Number.isFinite)&&t.z>0&&t.z<=2.5&&
-      (!t.id||state.boards.some(b=>Number(b.mine)&&Number(b.id)===Number(t.id))))
+      (!t.id||state.boards.some(b=>(Number(b.mine)||(state.user.admin&&Number(b.shared)))&&Number(b.id)===Number(t.id))))
     if(!tabs.length)return false
     if(Object.hasOwn(panels,saved.panel))currentPanel=saved.panel
     searchBox.value=saved.search||''
     foldPanel(!!saved.folded);toggleRail(!!saved.rail)
+    if(typeof toggleMap==='function'&&typeof saved.miniMap==='boolean')toggleMap(saved.miniMap)
     const filter=[...document.querySelectorAll('#jobTabs button')].find(b=>b.dataset.tab===saved.jobTab)
     filter?.click()
     for(const t of tabs){t.jobs=[];flowTabs.push(t)}

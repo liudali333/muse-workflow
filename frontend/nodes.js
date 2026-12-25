@@ -5,7 +5,9 @@ const choices=[
   ['loadAudio','加载音频','MP3 · WAV · M4A · OGG'],
   ['loadVideo','加载视频','MP4 · WebM'],
   ['text','文本节点','编辑提示词 · @ 引用素材'],
+  ['plan','分镜设计','配置每段分镜开关与时长'],
   ['writer','加载文本模型','生成文本'],
+  ['split','分镜分配','自动拆分人物/场景/分镜'],
   ['image','加载生图模型','提示词或参考图'],
   ['video','加载生视频模型','提示词或首帧'],
   ['output','输出素材','预览、下载和转接'],
@@ -15,9 +17,9 @@ const isWriter=n=>n.kind==='text'&&!!(n.generator||n.modelId)
 const nodeTitle=n=>(n.title==='提示词节点'?'文本节点':n.title)||choices.find(([k])=>k===(isWriter(n)?'writer':n.kind))?.[1]||labels[n.kind]
 const menu=el('div',{id:'nodePopup',role:'menu'})
 menu.hidden=true;document.body.append(menu)
-function hidePopup(){menu.hidden=true;menu.replaceChildren()}
-function popup(x,y,title){
-  hidePopup();menu.hidden=false
+function hidePopup(){menu.hidden=true;delete menu.dataset.kind;menu.replaceChildren()}
+function popup(x,y,title,kind='context'){
+  hidePopup();menu.hidden=false;menu.dataset.kind=kind
   menu.append(el('small',{},title))
   requestAnimationFrame(()=>{
     menu.style.left=Math.max(6,Math.min(x,innerWidth-menu.offsetWidth-8))+'px'
@@ -41,10 +43,14 @@ function addAt(kind,x,y){
 function chooseNode(x,y){
   const area=board.getBoundingClientRect()
   const wx=(x-area.left-panX)/z,wy=(y-area.top-panY)/z
-  popup(x,y,'添加节点')
+  popup(x,y,'添加节点','picker')
   for(const [kind,title,help] of choices){
     const item=btn(menu,title,()=>{hidePopup();addAt(kind,wx,wy)})
     item.append(el('small',{},help))
+  }
+  if(typeof createGroupAt==='function'){
+    const gItem=btn(menu,'新建分组框',()=>{hidePopup();createGroupAt(wx,wy)})
+    gItem.append(el('small',{},'批量移动与分镜开关'))
   }
   menu.querySelector('button').focus({preventScroll:true})
 }
@@ -64,9 +70,19 @@ function removeNodes(ids){
 }
 function nodeContext(e,n){
   if(e.target.closest('input,textarea,video,audio,select'))return
-  e.preventDefault();selectNodes([n.id])
-  popup(e.clientX,e.clientY,'#'+(nodes.indexOf(n)+1)+' '+nodeTitle(n))
-  btn(menu,'删除节点',()=>removeNodes([n.id]),'danger')
+  e.preventDefault()
+  if(!selected.has(n.id))selectNodes([n.id])
+  const count=selected.size
+  popup(e.clientX,e.clientY,count>1?`已选中 ${count} 个节点`:'#'+(nodes.indexOf(n)+1)+' '+nodeTitle(n))
+  if(typeof toggleSelectedBypass==='function'){
+    const targets=nodes.filter(a=>selected.has(a.id))
+    const allOff=targets.every(a=>!!a.bypassed)
+    btn(menu,(allOff?'启用节点':'跳过节点')+' (Ctrl+B)',()=>{hidePopup();toggleSelectedBypass()})
+  }
+  if(typeof createGroupFromSelection==='function'){
+    btn(menu,count>1?`将 ${count} 个选中节点创建分组`:'为此节点创建分组',()=>{hidePopup();createGroupFromSelection()})
+  }
+  btn(menu,count>1?`删除 ${count} 个选中节点`:'删除节点',()=>{hidePopup();removeNodes([...selected])},'danger')
 }
 document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target))hidePopup()},true)
 document.addEventListener('keydown',e=>{
@@ -123,6 +139,8 @@ async function uploadFile(kind,f){
 }
 function setupMaterial(n,card,ta){
   if(n.kind==='tailFrame'){ta.hidden=true;frameCard(card,n);return}
+  if(n.kind==='plan'){ta.hidden=true;planCard(card,n);return}
+  if(n.kind==='split'){ta.hidden=true;splitCard(card,n);return}
   if(n.kind==='output'){
     ta.hidden=true
     relaySelector(card,n)

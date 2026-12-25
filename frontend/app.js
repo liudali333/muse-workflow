@@ -2,7 +2,7 @@
 const $=s=>document.querySelector(s), stage=$('#stage'), side=$('aside'), poolBody=$('#poolBody')
 const API_BASE=(window.MUSE_API_BASE||'').replace(/\/+$/,'')
 const apiUrl=path=>API_BASE?`${API_BASE}/${path.replace(/^\/+/,'')}`:path
-const labels={text:'文本',image:'图片',video:'视频',audio:'配音',timeline:'时间线',loadImage:'加载图片',loadAudio:'加载音频',loadVideo:'加载视频',output:'输出素材',tailFrame:'提取尾帧',subject:'角色'}
+const labels={text:'文本',plan:'分镜设计',split:'分镜分配',image:'图片',video:'视频',audio:'配音',timeline:'时间线',loadImage:'加载图片',loadAudio:'加载音频',loadVideo:'加载视频',output:'输出素材',tailFrame:'提取尾帧',subject:'角色'}
 const statusText={active:'活跃',cooldown:'冷却中',invalid:'已失效',disabled:'已停用'}
 const jobStateText={queued:'排队中',running:'生成中',poll:'渲染中',failed:'失败，积分已退',review:'待人工核对',done:'已完成'}
 let nodes=[],id=0,version=0,state,link='',timer,busy=false,dirty=false,stamp=0
@@ -91,7 +91,7 @@ function add(kind,x,y,text='',from=''){
   return n.id
 }
 function fresh(demo=false){
-  stamp++;state.jobs=[];nodes=[];id=version=0;dirty=false
+  stamp++;state.jobs=[];nodes=[];if(typeof groups!=='undefined')groups=[];id=version=0;dirty=false
   $('#shared').checked=false
   $('#title').value=demo?'海岸日记':'未命名工作流'
   if(demo){
@@ -135,9 +135,10 @@ function lines(){
       const pathD=`M${start} ${dy} C${start+d} ${dy} ${n.x-d} ${y} ${n.x} ${y}`
       const active=selected.has(n.id)||selected.has(a.id)
       const running=runningNodes.has(n.id)||runningNodes.has(a.id)
+      const bypassed=!!n.bypassed||!!a.bypassed
       const dim=selected.size>0&&!active&&!running
       const g=document.createElementNS(ns,'g')
-      g.setAttribute('class','wire'+(running?' wire-running':'')+(active?' wire-active':'')+(dim?' wire-dim':''))
+      g.setAttribute('class','wire'+(running?' wire-running':'')+(active?' wire-active':'')+(bypassed?' wire-bypassed':'')+(dim?' wire-dim':''))
       g.style.color=color
       const casing=document.createElementNS(ns,'path')
       casing.setAttribute('class','wire-casing')
@@ -218,10 +219,10 @@ function draw(){
     modelControl(n,card,ta)
     decorate(n,card,ta)
     ta.value=n.text
-    ta.oninput=()=>{const was=dirty;dirty=true;n.text=ta.value;if(!was)syncTabs();if(n.kind==='text'){n.followJob=0;renderOutputs()}}
+    ta.oninput=()=>{const was=dirty;dirty=true;n.text=ta.value;if(!was)syncTabs();if(n.kind==='text'){n.followJob=0;n.followSplit='';renderOutputs();syncTextResults()}}
     setupText(n,card,ta)
   })
-  selectNodes([...selected].filter(find));lines();results()
+  selectNodes([...selected].filter(find));if(typeof renderGroups==='function')renderGroups();if(typeof applyBypassVisuals==='function')applyBypassVisuals();lines();results()
   if(typeof activeFlow!=='undefined'&&activeFlow&&activeFlow.dirty!==dirty)syncTabs()
 }
 function results(){
@@ -331,15 +332,19 @@ async function save(copy=false){
   savingFlow=true
   try{
   if(nodes.length)nodes[0].view={z,panX,panY}
-  const payload={title:$('#title').value,nodes,shared:false,id:copy?0:id}
+  if(typeof syncGroupsIntoNodes==='function')syncGroupsIntoNodes(nodes)
+  const editTemplate=!copy&&$('#shared').checked&&!!state?.user?.admin&&id>0
+  const payload={title:$('#title').value,nodes,shared:editTemplate,id:copy?0:id}
   const saved=await api('save',payload)
   if(id!==saved.id)state.jobs=[]
   id=saved.id;version=saved.version;dirty=false
-  $('#shared').checked=payload.shared
+  $('#shared').checked=editTemplate
   syncTabs();await refresh()
   }finally{savingFlow=false}
 }
 async function run(n){
+  if(n.bypassed)return toast('该节点已设为跳过，按 Ctrl+B 或打开分组开关后再运行')
+  if(typeof autoRunning!=='undefined'&&autoRunning)return toast('工作流正在自动顺序运行中，请先停止或等待完成')
   if(busy)return
   busy=true
   try{
@@ -446,7 +451,13 @@ $('#pay').onclick=()=>{
 }
 $('#modal').onclose=stopPayPoll
 $('#close').onclick=()=>$('#modal').close()
-$('#save').onclick=safe(async()=>{await save();toast('已保存')})
+$('#save').onclick=safe(async()=>{await save();toast($('#shared').checked?'模板已保存':'已保存')})
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='s'&&!document.querySelector('dialog[open]')){
+    e.preventDefault()
+    safe(async()=>{await save();toast($('#shared').checked?'模板已保存':'已保存')})()
+  }
+})
 $('#exit').onclick=safe(async()=>{guardFlow();if(unsavedFlows()&&!confirm('退出将丢失所有标签中未保存的修改，确定退出？'))return;await api('logout');clearWorkspace();location.reload()})
 $('#auth').oncancel=e=>e.preventDefault()
 $('#title').oninput=$('#shared').onchange=()=>{dirty=true;syncTabs()}

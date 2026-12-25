@@ -1,26 +1,29 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-cf-default="6">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#07090f">
+<meta name="theme-color" content="#07111F">
 <title>Muse · 工作流</title>
-<link rel="stylesheet" href="canvas.css?v=comfy6">
+<link rel="stylesheet" href="layout.css?v=cine1">
+<link rel="stylesheet" href="canvas.css?v=cine11">
 </head>
 <body>
 <header>
+  <cine-film class="cf-strip" theme="6" data-speed="0.35" aria-hidden="true"></cine-film>
   <strong>✦ MUSE</strong>
   <div id="flowTabs" role="tablist" aria-label="工作流"></div>
   <button id="newFlow" title="新建工作流" aria-label="新建工作流">＋</button>
 </header>
 
 <div id="flowDock">
+  <button class="go" id="runAll" title="按拓扑顺序自动运行全部未跳过节点，每步完成后自动进入下一步">▶ 运行工作流</button>
   <button id="library" hidden>待核对</button>
-  <button id="importFlow">↑ 导入</button>
   <input hidden type="file" id="flowFile" accept=".json,application/json">
-  <input id="title" value="未命名工作流" size="14" aria-label="工作流名称">
-  <button id="save">保存</button>
-  <button id="exportFlow">导出</button>
+  <input hidden id="title" value="未命名工作流" size="14" aria-label="工作流名称">
+  <button hidden id="importFlow">↑ 导入</button>
+  <button hidden id="save">保存</button>
+  <button hidden id="exportFlow">导出</button>
   <input type="checkbox" id="shared" hidden>
   <button hidden id="admin">发布模板</button>
   <a id="adminLink" hidden href="/admin/" target="_blank" rel="noopener">管理后台</a>
@@ -30,25 +33,92 @@
   <button id="exit">退出</button>
 </div>
 
-<div id="tools">
-  <button id="chooseNode">＋ 添加节点</button>
-  <button id="queue" title="展开或收起右栏">侧栏</button>
-  <button id="fit" title="适配全部节点">适配</button>
-  <button id="minus" aria-label="缩小">−</button>
-  <button id="scale" title="恢复原始比例">100%</button>
-  <button id="plus" aria-label="放大">＋</button>
-  <button id="selectBox" aria-pressed="true" title="默认开启左键框选；关闭后左键直接平移">框选</button>
+<div id="miniMapBox" aria-label="画布小地图">
+  <div class="miniMapHead">
+    <small id="mapCount">0 个节点</small>
+    <button id="mapFit" title="适配全部节点">全览</button>
+    <button id="closeMap" title="隐藏小地图" aria-label="隐藏小地图">×</button>
+  </div>
+  <canvas id="miniMap" title="点击节点定位，拖动地图平移" aria-label="节点地图"></canvas>
 </div>
-<div id="hint">左键框选节点 · 按住空格或中键拖动画布 · 滚轮缩放 · 拖动圆点连线</div>
+
+<div id="modePopover" class="toolPopover" hidden role="menu" aria-label="交互模式">
+  <button type="button" data-mode="select" aria-pressed="true">
+    <span class="popIcon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5l11 6.5-5.2 1.3L8.5 16.5 5 3.5z"/></svg></span>
+    <span class="popLabel">选择</span>
+    <kbd>V</kbd>
+  </button>
+  <button type="button" data-mode="pan" aria-pressed="false">
+    <span class="popIcon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 10.5V4.8a1.1 1.1 0 1 1 2.2 0v4.4M10.7 9.2V4.2a1.1 1.1 0 1 1 2.2 0v5M12.9 9.5V5.6a1.1 1.1 0 1 1 2.2 0v6.6a4.8 4.8 0 0 1-4.8 4.8H9.2a4.4 4.4 0 0 1-3.6-1.9L3.9 12.2a1.1 1.1 0 0 1 1.8-1.3L7 12.4V6.4a1.1 1.1 0 1 1 1.5 0"/></svg></span>
+    <span class="popLabel">拖拽</span>
+    <kbd>H</kbd>
+  </button>
+</div>
+
+<div id="zoomPopover" class="toolPopover" hidden role="menu" aria-label="画布缩放">
+  <button type="button" id="plus"><span class="popLabel">放大</span><kbd>+</kbd></button>
+  <button type="button" id="minus"><span class="popLabel">缩小</span><kbd>−</kbd></button>
+  <button type="button" data-zoom="1"><span class="popLabel">实际大小</span><kbd>100%</kbd></button>
+  <button type="button" data-zoom="0.5"><span class="popLabel">缩放到 50%</span><kbd>50%</kbd></button>
+  <button type="button" data-zoom="fit"><span class="popLabel">适配画布</span><kbd>Fit</kbd></button>
+</div>
+
+<div id="tools" role="toolbar" aria-label="画布工具栏">
+  <button id="chooseNode" class="iconBtn addBtn" title="添加节点（或双击画布）" aria-label="添加节点">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg>
+  </button>
+  <span class="toolSep" aria-hidden="true"></span>
+  <div class="toolCombo">
+    <button id="selectBox" class="iconBtn modeBtn" aria-pressed="true" title="选择模式 (V) / 点击切换拖拽 (H)" aria-label="切换选择或拖拽模式">
+      <svg class="icSelect" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5l11 6.5-5.2 1.3L8.5 16.5 5 3.5z"/></svg>
+      <svg class="icPan" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 10.5V4.8a1.1 1.1 0 1 1 2.2 0v4.4M10.7 9.2V4.2a1.1 1.1 0 1 1 2.2 0v5M12.9 9.5V5.6a1.1 1.1 0 1 1 2.2 0v6.6a4.8 4.8 0 0 1-4.8 4.8H9.2a4.4 4.4 0 0 1-3.6-1.9L3.9 12.2a1.1 1.1 0 0 1 1.8-1.3L7 12.4V6.4a1.1 1.1 0 1 1 1.5 0"/></svg>
+    </button>
+    <button id="modeDrop" class="caretBtn" aria-haspopup="menu" aria-expanded="false" title="选择 / 拖拽" aria-label="打开交互模式菜单">
+      <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5l3-3"/></svg>
+    </button>
+  </div>
+  <span class="toolSep" aria-hidden="true"></span>
+  <button id="fit" class="iconBtn" title="适配全部节点" aria-label="适配画布">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7V4.8A1.3 1.3 0 0 1 4.8 3.5H7M13 3.5h2.2a1.3 1.3 0 0 1 1.3 1.3V7M16.5 13v2.2a1.3 1.3 0 0 1-1.3 1.3H13M7 16.5H4.8a1.3 1.3 0 0 1-1.3-1.3V13"/><circle cx="10" cy="10" r="2.2"/></svg>
+  </button>
+  <button id="scaleBtn" class="zoomBtn" aria-haspopup="menu" aria-expanded="false" title="画布缩放">
+    <span id="scale">100%</span>
+    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5L6 7.5l3-3"/></svg>
+  </button>
+  <span class="toolSep" aria-hidden="true"></span>
+  <button id="toggleMap" class="iconBtn" aria-pressed="true" title="显示 / 隐藏小地图" aria-label="小地图">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.3l4.3-1.6 4.4 1.6 4.3-1.6v11l-4.3 1.6-4.4-1.6-4.3 1.6v-11zM7.8 3.7v11M12.2 5.3v11"/></svg>
+  </button>
+  <button id="queue" class="iconBtn" aria-pressed="false" aria-expanded="false" title="显示 / 隐藏任务队列" aria-label="任务队列">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="13" height="12" rx="2.2"/><path d="M7 8h6M7 11.5h4.5"/></svg>
+    <span id="queueDot" hidden></span>
+  </button>
+</div>
+<div id="hint">左键框选节点 · Ctrl+B 跳过/启用 · 按住空格或中键拖动画布 · 滚轮缩放 · 拖动圆点连线</div>
 <div id="marquee" hidden></div>
 
 <div id="workspace">
   <div id="studio">
     <div id="switcher">
-      <button id="fold" aria-label="折叠侧栏" aria-expanded="true">☰</button>
-      <button data-panel="mine" title="我的工作流"><i></i><span>工作流</span></button>
-      <button data-panel="models" title="模型列表"><i></i><span>模型</span></button>
-      <button data-panel="templates" title="模板"><i></i><span>模板</span></button>
+      <button id="fold" aria-label="折叠侧栏" aria-expanded="true" title="折叠或展开侧栏">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4.5 7h15M4.5 12h15M4.5 17h15"/></svg>
+      </button>
+      <button data-panel="mine" title="我的工作流">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="5.5" height="5.5" rx="1.5"/><rect x="14.5" y="4.5" width="5.5" height="5.5" rx="1.5"/><rect x="14.5" y="14.5" width="5.5" height="5.5" rx="1.5"/><path d="M9.5 7.25h5M6.75 10v2.5a4.75 4.75 0 0 0 4.75 4.75h3"/></svg>
+        <span>工作流</span>
+      </button>
+      <button data-panel="models" title="模型列表">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="6.2" height="6.2" rx="1.8"/><rect x="4" y="13.5" width="6.2" height="6.2" rx="1.8"/><rect x="13" y="13.5" width="6.2" height="6.2" rx="1.8"/><path d="M16.6 3.6l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9.9-2.4z"/></svg>
+        <span>模型</span>
+      </button>
+      <button data-panel="templates" title="模板">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="5.8" rx="1.8"/><rect x="4" y="13.2" width="6.2" height="6.3" rx="1.8"/><rect x="12.8" y="13.2" width="7.2" height="6.3" rx="1.8"/></svg>
+        <span>模板</span>
+      </button>
+      <button data-panel="assets" title="资产预览">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 19.5H18a2 2 0 0 0 2-2V6.5a2 2 0 0 0-2-2H6.5a2 2 0 0 0-2 2V11"/><path d="M11.5 19.5l3.6-4.2a1.3 1.3 0 0 1 2 0L20 18.2"/><circle cx="9.2" cy="9.2" r="1.2" fill="currentColor" stroke="none"/><path d="M6.4 13.4l.85 2.15 2.15.85-2.15.85-.85 2.15-.85-2.15-2.15-.85 2.15-.85.85-2.15z"/></svg>
+        <span>资产</span>
+      </button>
     </div>
     <div id="drawer">
       <div class="drawerHead">
@@ -62,10 +132,8 @@
 
   <main><div id="stage"></div></main>
 
-  <div id="rail">
-    <div class="railTitle">节点地图 <small id="mapCount"></small><button id="mapFit">全览</button><button id="hideRail" aria-label="收起右栏">›</button></div>
-    <canvas id="miniMap" title="点击节点定位，拖动地图平移" aria-label="节点地图"></canvas>
-    <div class="railTitle">任务列表 <small id="counts"></small><button id="syncJobs">刷新</button></div>
+  <div id="rail" hidden role="region" aria-label="任务队列">
+    <div class="railTitle">任务队列 <small id="counts"></small><button id="mergeNow" title="将当前工作流已完成的分镜视频自动合并为完整成片">合并成片</button><button id="syncJobs">刷新</button><button id="hideRail" title="关闭任务队列" aria-label="关闭任务队列">×</button></div>
     <div id="jobTabs">
       <button data-tab="all" aria-pressed="true">全部</button>
       <button data-tab="active">进行中</button>
@@ -81,8 +149,15 @@
 </dialog>
 
 <dialog id="auth">
+  <div class="cf-hero authHero">
+    <cine-film theme="6" data-speed="0.4" aria-hidden="true"></cine-film>
+    <div class="authHeroCopy">
+      <small>CINE WORKFLOW · 35MM STUDIO</small>
+      <strong class="authBrand">✦ MUSE 创作室</strong>
+      <p>把一段文字变成关键帧，再把关键帧接到动态镜头。</p>
+    </div>
+  </div>
   <form method="post" novalidate>
-    <strong class="authBrand">✦ MUSE 创作室</strong>
     <div id="authModes"><button type="button" aria-pressed="true">登录</button><button type="button" aria-pressed="false">注册</button></div>
     <input name="name" autocomplete="username" placeholder="邮箱或原用户名" aria-label="登录账号" required>
     <input type="password" name="password" autocomplete="current-password" placeholder="密码" required>
@@ -116,17 +191,20 @@
 
 <div id="toast" role="status" aria-live="polite"></div>
 
+<script src="cine-film.js?v=cine1"></script>
+<script src="cine-theme.js?v=cine3"></script>
 <script src="qr.js"></script>
-<script src="pool-ui.js?v=comfy4"></script>
-<script src="app.js?v=comfy4"></script>
+<script src="pool-ui.js?v=cine1"></script>
+<script src="app.js?v=cine8"></script>
 <script src="auth.js?v=glass1"></script>
-<script src="story.js?v=comfy5"></script>
-<script src="canvas.js?v=comfy6"></script>
-<script src="studio.js?v=glass1"></script>
-<script src="nodes.js?v=comfy5"></script>
-<script src="text-nodes.js?v=glass1"></script>
-<script src="ports.js?v=glass1"></script>
-<script src="flow-tabs.js?v=glass1"></script>
-<script src="workflow.js?v=comfy3"></script>
+<script src="story.js?v=cine4"></script>
+<script src="canvas.js?v=cine10"></script>
+<script src="studio.js?v=cine11"></script>
+<script src="nodes.js?v=cine8"></script>
+<script src="text-nodes.js?v=cine7"></script>
+<script src="ports.js?v=cine7"></script>
+<script src="groups.js?v=cine8"></script>
+<script src="flow-tabs.js?v=cine9"></script>
+<script src="workflow.js?v=cine10"></script>
 </body>
 </html>

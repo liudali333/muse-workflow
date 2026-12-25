@@ -168,12 +168,21 @@ function poolSave(array $in, int $actorUid = 0, bool $isAdmin = true): int {
             check($apiKey !== '', 'API 模式必须填写 API Key');
         }
         if ($mode === 'muse_cookie') $apiKey = ''; else $cookie = '';
-        $status = $isAdmin ? (string)($in['status'] ?? $old['status']) : (string)$old['status'];
+        $credUpdated = $mode === 'muse_cookie' ? ($cookieInput !== '' && $cookieInput !== (string)$old['cookie']) : ($apiKeyInput !== '' && $apiKeyInput !== (string)$old['api_key']);
+        $defaultStatus = ($credUpdated && in_array($old['status'], ['invalid', 'cooldown'], true)) ? 'active' : (string)$old['status'];
+        $status = $isAdmin ? (string)($in['status'] ?? $defaultStatus) : $defaultStatus;
         check(in_array($status, ['active', 'cooldown', 'disabled', 'invalid'], true), '无效的账号状态');
-        query(
-            'UPDATE muse_accounts SET owner_id=?, name=?, mode=?, base_url=?, cookie=?, api_key=?, proxy=?, max_concurrency=?, status=?, updated_at=' . nowSql() . ' WHERE id=?',
-            $ownerId, $name, $mode, $baseUrl, $cookie, $apiKey, $proxy, $maxConc, $status, $id
-        );
+        if ($credUpdated && $status === 'active') {
+            query(
+                "UPDATE muse_accounts SET owner_id=?, name=?, mode=?, base_url=?, cookie=?, api_key=?, proxy=?, max_concurrency=?, status='active', fail_count=0, cooldown_until=NULL, last_error='', updated_at=" . nowSql() . ' WHERE id=?',
+                $ownerId, $name, $mode, $baseUrl, $cookie, $apiKey, $proxy, $maxConc, $id
+            );
+        } else {
+            query(
+                'UPDATE muse_accounts SET owner_id=?, name=?, mode=?, base_url=?, cookie=?, api_key=?, proxy=?, max_concurrency=?, status=?, updated_at=' . nowSql() . ' WHERE id=?',
+                $ownerId, $name, $mode, $baseUrl, $cookie, $apiKey, $proxy, $maxConc, $status, $id
+            );
+        }
         return $id;
     }
 

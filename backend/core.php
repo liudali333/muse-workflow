@@ -321,6 +321,55 @@ function localMediaFile(string $name): string {
     return mediaDir() . '/' . $name;
 }
 
+function detectMimeFromBytes(string $bytes, string $fallback = ''): string {
+    if (class_exists('finfo')) {
+        $m = (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes);
+        if (is_string($m) && $m !== '' && $m !== 'application/octet-stream') {
+            return $m;
+        }
+    }
+    $len = strlen($bytes);
+    if ($len >= 8 && str_starts_with($bytes, "\x89PNG\r\n\x1a\n")) return 'image/png';
+    if ($len >= 3 && substr($bytes, 0, 3) === "\xff\xd8\xff") return 'image/jpeg';
+    if ($len >= 12 && str_starts_with($bytes, 'RIFF') && substr($bytes, 8, 4) === 'WEBP') return 'image/webp';
+    if ($len >= 6 && (str_starts_with($bytes, 'GIF87a') || str_starts_with($bytes, 'GIF89a'))) return 'image/gif';
+    if ($len >= 12 && substr($bytes, 4, 4) === 'ftyp') {
+        $brand = substr($bytes, 8, 4);
+        if ($brand === 'M4A ') return 'audio/mp4';
+        if ($brand !== 'avif' && $brand !== 'avis') return 'video/mp4';
+    }
+    if ($len >= 4 && substr($bytes, 0, 4) === "\x1a\x45\xdf\xa3") return 'video/webm';
+    if ($len >= 12 && str_starts_with($bytes, 'RIFF') && substr($bytes, 8, 4) === 'WAVE') return 'audio/wav';
+    if ($len >= 4 && str_starts_with($bytes, 'OggS')) return 'audio/ogg';
+    if ($len >= 3 && (str_starts_with($bytes, 'ID3') || (ord($bytes[0]) === 0xff && (ord($bytes[1]) & 0xe0) === 0xe0))) return 'audio/mpeg';
+    if (function_exists('getimagesizefromstring')) {
+        $info = @getimagesizefromstring($bytes);
+        if (is_array($info) && !empty($info['mime'])) return (string)$info['mime'];
+    }
+    return $fallback;
+}
+
+function detectMimeFromFile(string $path, string $fallback = ''): string {
+    if (class_exists('finfo')) {
+        $m = (new finfo(FILEINFO_MIME_TYPE))->file($path);
+        if (is_string($m) && $m !== '' && $m !== 'application/octet-stream') {
+            return $m;
+        }
+    }
+    $fp = @fopen($path, 'rb');
+    if ($fp !== false) {
+        $head = (string)fread($fp, 32);
+        fclose($fp);
+        $detected = detectMimeFromBytes($head, '');
+        if ($detected !== '') return $detected;
+    }
+    if (function_exists('getimagesize')) {
+        $info = @getimagesize($path);
+        if (is_array($info) && !empty($info['mime'])) return (string)$info['mime'];
+    }
+    return $fallback;
+}
+
 function extFromMime(string $mime, string $fallback = 'bin'): string {
     return [
         'video/mp4' => 'mp4',

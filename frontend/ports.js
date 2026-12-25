@@ -11,8 +11,8 @@ function signalOf(n){
   const a=relaySource(n)
   if(!a||a.heading)return ''
   if(fileKinds[a.kind])return fileKinds[a.kind]
-  if(isWriter(a))return 'written'
-  return ({text:'prompt',subject:'prompt',image:'frame',audio:'audio',video:'video'})[a.kind]||''
+  if(isWriter(a)||a.kind==='split')return 'written'
+  return ({text:'prompt',plan:'prompt',subject:'prompt',image:'frame',audio:'audio',video:'video'})[a.kind]||''
 }
 function inlets(n){
   if(n.heading)return []
@@ -20,7 +20,7 @@ function inlets(n){
   if(n.role==='firstFrame')return ['prompt','image','frame','video']
   if(n.role==='shotVideo')return ['prompt','image','frame','audio']
   if(plainText(n))return ['image','audio','video','written']
-  return ({image:['prompt','image'],video:['prompt','image','frame'],tailFrame:['video'],
+  return ({plan:[],split:['written','prompt'],image:['prompt','image'],video:['prompt','image','frame'],tailFrame:['video'],
     audio:['prompt'],timeline:['video'],output:Object.keys(portColors)})[n.kind]||[]
 }
 function portOffset(n,type){
@@ -68,6 +68,7 @@ function checkConnection(a,n,port){
   if(n.kind==='video'&&type==='audio'&&source.role!=='voiceover')throw Error('该端口仅用于旧分镜的配音标记')
   const others=inputs(n).filter(k=>k!==a.id)
   if(n.kind==='tailFrame'&&others.length)throw Error('请先断开原视频')
+  if(n.kind==='split'&&others.length)throw Error('请先断开已有分镜来源')
   if(isModel(n)&&['image','frame'].includes(type)&&others.some(k=>['image','frame'].includes(signalOf(find(k)))))throw Error('请先断开已有参考图片')
 }
 function disconnect(n,key){
@@ -166,24 +167,27 @@ async function lastFrame(id){
     return blob
   }finally{video.removeAttribute('src');video.load()}
 }
+async function extractTailFrame(n){
+  const video=frameVideo(n),input=inputs(n)[0]
+  if(!video)throw Error('请先生成或加载上游视频再提取尾帧')
+  if(extracting.has(n))return false
+  extracting.add(n);syncFrames()
+  try{
+    const blob=await lastFrame(video)
+    const name='tail-'+video+(blob.type==='image/png'?'.png':'.jpg')
+    if(!nodes.includes(n)||frameVideo(n)!==video||input!==inputs(n)[0])return false
+    const v=await uploadFile('image',new File([blob],name,{type:blob.type}))
+    if(!nodes.includes(n)||frameVideo(n)!==video||input!==inputs(n)[0])return false
+    Object.assign(n,{assetId:v.id,filename:name,frameInput:input,frameSource:video})
+    dirty=true;draw();toast('尾帧已提取，可连接到图片输入端')
+    return true
+  }finally{extracting.delete(n);syncFrames()}
+}
 function frameCard(card,n){
   card.append(el('small',{class:'frameHint'},'视频输入 → 尾帧图片'))
   const preview=el('div',{class:'framePreview'})
   card.append(preview)
   if(n.assetId)mediaBlock(preview,'image',n.assetId,n.filename)
-  btn(card,'提取尾帧',async()=>{
-    const video=frameVideo(n),input=inputs(n)[0]
-    if(!video||extracting.has(n))return
-    extracting.add(n);syncFrames()
-    try{
-      const blob=await lastFrame(video)
-      const name='tail-'+video+(blob.type==='image/png'?'.png':'.jpg')
-      if(!nodes.includes(n)||frameVideo(n)!==video||input!==inputs(n)[0])return
-      const v=await uploadFile('image',new File([blob],name,{type:blob.type}))
-      if(!nodes.includes(n)||frameVideo(n)!==video||input!==inputs(n)[0])return
-      Object.assign(n,{assetId:v.id,filename:name,frameInput:input,frameSource:video})
-      dirty=true;draw();toast('尾帧已提取，可连接到图片输入端')
-    }finally{extracting.delete(n);syncFrames()}
-  },'go extract')
+  btn(card,'提取尾帧',()=>extractTailFrame(n),'go extract')
 }
 

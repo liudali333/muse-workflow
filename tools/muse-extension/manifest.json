@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Muse Workflow 隔离导号助手",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "在无痕窗口登录 muse.ai 后一键提取完整 Cookie（含 HttpOnly）并同步到 Muse Workflow 号池",
+  "incognito": "split",
   "permissions": ["cookies", "storage"],
   "host_permissions": [
     "https://muse.ai/*",

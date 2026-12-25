@@ -2,11 +2,12 @@
 // --- Muse Account Pool Dashboard (Shared by Admin Panel & Personal User Pool) ---
 async function renderPool(){
   const isAdmin=(typeof state==='undefined')?true:!!state?.user?.admin
+  poolBody.replaceChildren(el('div',{class:'pool-loading'},'正在加载号池账号状态…'))
   const data=await api('pool_list')
   const st=data.stats
   poolBody.replaceChildren()
 
-  const banner=el('div',{style:'margin:4px 0 12px;padding:10px 12px;border-radius:10px;background:rgba(108,182,255,.10);border:1px solid rgba(108,182,255,.24);font-size:12px;color:#cfe4ff;line-height:1.6'})
+  const banner=el('div',{class:'pool-banner'})
   banner.textContent=isAdmin
     ?'每个账号均记录归属者：标记为「公共号池」的账号供所有用户扣积分使用；用户自行添加的账号归属本人，仅本人免费使用（0 积分）。'
     :'您添加的 Muse Cookie 仅归您本人使用，可添加多个账号并发轮询，使用自己的号生成完全免费（0 积分）；当您没有可用个人账号时，将自动使用公共号池并扣积分。'
@@ -213,7 +214,7 @@ async function renderPool(){
     const tdStat=el('td',{},`${a.total_ok} / ${a.total_fail}`)
 
     const tdErr=document.createElement('td')
-    if(a.last_error) tdErr.append(el('div',{style:'color:#ff9dad;max-width:200px;word-break:break-word'},a.last_error))
+    if(a.last_error) tdErr.append(el('div',{class:'pool-err'},a.last_error))
     if(a.last_check_at) tdErr.append(el('small',{},'测活: '+a.last_check_at))
 
     const tdOps=document.createElement('td')

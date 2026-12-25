@@ -33,7 +33,7 @@ $('sync').onclick = async () => {
     })
     const res = await r.json().catch(() => ({}))
     if (!r.ok || !res.ok) throw new Error(res.error || `HTTP ${r.status}`)
-    msg(`已保存为 ${res.name}（ID #${res.id}）！现在直接关闭此无痕窗口即可，切勿点退出登录。`, true)
+    msg(`${res.updated ? '已更新' : '已保存为'} ${res.name}（ID #${res.id}）！现在直接关闭此无痕窗口即可，切勿点退出登录。`, true)
     $('name').value = ''
   } catch (e) {
     msg(e.message || String(e), false)

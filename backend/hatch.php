@@ -12,9 +12,10 @@ declare(strict_types=1);
 const HATCH_DEFAULT_LB_HOST = 'hatch.metaaivm.com';
 const HATCH_DEFAULT_WS_PATH = '/v1/noise';
 const HATCH_DEFAULT_APP_ID = 'hatch-web';
-const HATCH_MAX_CHUNK_PAYLOAD = 4194304; // 4 MiB
-const HATCH_MAX_CHUNKS = 256;
-const HATCH_MAX_ASSEMBLY = 16777216; // 16 MiB
+const HATCH_MAX_CHUNK_PAYLOAD = 49152; // 48 KiB (strictly under Noise 65,535-byte transport limit)
+const HATCH_BODY_CHUNK_SIZE = 16384; // 16 KiB ServiceFrame body chunks for payloads > 48 KiB
+const HATCH_MAX_CHUNKS = 512;
+const HATCH_MAX_ASSEMBLY = 25165824; // 24 MiB
 const HATCH_SERVICE_DAEMON = 0;
 const HATCH_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
 
@@ -430,6 +431,11 @@ function hatchEncodeServiceFrameRequest(int $streamId, string $appReqBytes): str
     return hatchFieldVarint(1, $streamId) . hatchFieldBytes(2, $appReqBytes);
 }
 
+function hatchEncodeServiceFrameBodyChunk(int $streamId, string $data, bool $endBody): string {
+    $chunk = ($data !== '' ? hatchFieldBytes(1, $data) : '') . hatchFieldBool(2, $endBody);
+    return hatchFieldVarint(1, $streamId) . hatchFieldBytes(4, $chunk);
+}
+
 function hatchEncodeServiceFrameReset(int $streamId, int $code, string $reason): string {
     $reset = hatchFieldVarint(1, $code) . hatchFieldBytes(2, $reason);
     return hatchFieldVarint(1, $streamId) . hatchFieldBytes(5, $reset);
@@ -498,7 +504,7 @@ function hatchSplitNoisePayload(string $data): array {
     if ($total > HATCH_MAX_CHUNKS) {
         throw new MuseApiException('Noise 帧数据过大', 'transient');
     }
-    $id = unpack('q', random_bytes(8))[1];
+    $id = random_int(1, PHP_INT_MAX);
     $chunks = [];
     for ($i = 0; $i < $total; $i++) {
         $slice = $len === 0 ? '' : substr($data, $i * HATCH_MAX_CHUNK_PAYLOAD, HATCH_MAX_CHUNK_PAYLOAD);
@@ -850,8 +856,11 @@ class HatchWebSocket {
                 continue;
             }
             if ($opcode === 0x8) { // Close
+                $closeCode = strlen($payload) >= 2 ? unpack('n', substr($payload, 0, 2))[1] : 0;
+                $closeReason = strlen($payload) > 2 ? trim(substr($payload, 2, 120)) : '';
                 $this->close();
-                throw new MuseApiException('网关主动关闭 WebSocket 连接', 'transient');
+                $detail = $closeCode ? " (code={$closeCode}" . ($closeReason !== '' ? " {$closeReason}" : '') . ')' : '';
+                throw new MuseApiException('网关主动关闭 WebSocket 连接' . $detail, 'transient');
             }
             if ($opcode !== 0x0) {
                 $msgOpcode = $opcode;
@@ -1084,8 +1093,21 @@ class HatchConn {
         }
 
         $streamId = $this->nextStreamId++;
-        $reqFrame = hatchEncodeServiceFrameRequest($streamId, hatchEncodeApplicationRequest($method, $path, $headers, $body, true));
-        $this->writeEncrypted(hatchEncodeServiceRequest(HATCH_SERVICE_DAEMON, $reqFrame));
+        if (strlen($body) > HATCH_MAX_CHUNK_PAYLOAD) {
+            // Stream large request bodies (e.g. reference images) in 16 KiB ServiceFrame body chunks
+            $headFrame = hatchEncodeServiceFrameRequest($streamId, hatchEncodeApplicationRequest($method, $path, $headers, '', false));
+            $this->writeEncrypted(hatchEncodeServiceRequest(HATCH_SERVICE_DAEMON, $headFrame));
+            $totalBody = strlen($body);
+            for ($off = 0; $off < $totalBody; $off += HATCH_BODY_CHUNK_SIZE) {
+                $slice = substr($body, $off, HATCH_BODY_CHUNK_SIZE);
+                $isEnd = ($off + HATCH_BODY_CHUNK_SIZE) >= $totalBody;
+                $chunkFrame = hatchEncodeServiceFrameBodyChunk($streamId, $slice, $isEnd);
+                $this->writeEncrypted(hatchEncodeServiceRequest(HATCH_SERVICE_DAEMON, $chunkFrame));
+            }
+        } else {
+            $reqFrame = hatchEncodeServiceFrameRequest($streamId, hatchEncodeApplicationRequest($method, $path, $headers, $body, true));
+            $this->writeEncrypted(hatchEncodeServiceRequest(HATCH_SERVICE_DAEMON, $reqFrame));
+        }
 
         $status = 0;
         $respHeaders = [];
@@ -1190,7 +1212,9 @@ class HatchConn {
 
 function hatchBuildPrompt(string $kind, string $prompt, string $ratio, int $duration, bool $hasRef): string {
     $prompt = trim($prompt);
-    if ($kind === 'text') return $prompt;
+    if ($kind === 'text') {
+        return "【输出要求：请直接一次性输出最终完整正文，严禁调用任何工具，严禁查询历史记忆或用户偏好记录，不要输出“我先查一下/好的马上生成”等开场白或过程提示】\n\n" . $prompt;
+    }
     $ratioMap = [
         '9:16' => '严格 9:16 竖屏满屏画幅（9:16 vertical portrait aspect ratio，高大于宽的竖版画面，绝对不要生成横屏）',
         '16:9' => '16:9 宽屏横屏画幅（16:9 widescreen landscape aspect ratio）',
@@ -1263,16 +1287,107 @@ function hatchFindUserIndex(array $events, string $messageId, string $prompt): i
     return -1;
 }
 
+function hatchIsPendingPreamble(string $text): bool {
+    $t = trim($text);
+    if ($t === '') return false;
+    $len = function_exists('mb_strlen') ? mb_strlen($t, 'UTF-8') : strlen($t);
+    if ($len > 140) return false;
+    $low = strtolower($t);
+    static $markers = [
+        '先查下', '我先查', '先帮你查', '先查看', '查下你的偏好', '偏好记录', '查一下', '查询一下',
+        '先为你查', '马上为你', '稍等', '正在整理', '正在生成', '稍后为你', '再按你给的格式',
+        'let me check', "i'll check", 'checking your', 'one moment', 'just a moment',
+    ];
+    foreach ($markers as $m) {
+        if (str_contains($low, $m)) return true;
+    }
+    return false;
+}
+
 function hatchLatestAssistantText(array $events): string {
-    $best = '';
+    $byId = [];
+    $order = [];
+    $anon = '';
+    $deltaBuf = '';
     foreach ($events as $ev) {
-        if (hatchEventName($ev) !== 'message.assistant') continue;
+        $name = hatchEventName($ev);
+        if ($name === 'delta.text_append' || $name === 'message.delta') {
+            $d = hatchEventText($ev);
+            if ($d !== '') $deltaBuf .= $d;
+            continue;
+        }
+        if ($name !== 'message.assistant') continue;
         if (!empty($ev['reply_to_message_id'])) continue;
         if (isset($ev['payload']) && is_array($ev['payload']) && !empty($ev['payload']['reply_to_message_id'])) continue;
         $txt = trim(hatchEventText($ev));
-        if ($txt !== '') $best = $txt;
+        if ($txt === '') continue;
+        $mid = trim((string)($ev['message_id'] ?? $ev['id'] ?? ($ev['payload']['message_id'] ?? '')));
+        if ($mid !== '') {
+            if (!array_key_exists($mid, $byId)) $order[] = $mid;
+            $byId[$mid] = $txt;
+        } else {
+            $anon = $txt;
+        }
     }
-    return $best;
+    if ($order) {
+        $msgs = array_map(static fn($id) => $byId[$id], $order);
+        if (count($msgs) > 1) {
+            $filtered = array_values(array_filter($msgs, static fn($m) => !hatchIsPendingPreamble($m)));
+            if ($filtered) $msgs = $filtered;
+        }
+        $assembled = trim(implode("\n\n", $msgs));
+    } else {
+        $assembled = $anon;
+    }
+    $deltaTrim = trim($deltaBuf);
+    if ($deltaTrim !== '' && strlen($deltaTrim) > strlen($assembled)) {
+        return $deltaTrim;
+    }
+    return $assembled;
+}
+
+function hatchAssistantTurnState(array $events, array $payload = []): array {
+    $streaming = false;
+    $done = false;
+    $node = isset($payload['result']) && is_array($payload['result']) ? $payload['result'] : $payload;
+    foreach ([$payload, $node] as $scope) {
+        if (!is_array($scope)) continue;
+        if (!empty($scope['is_streaming']) || !empty($scope['streaming']) || !empty($scope['in_progress']) || !empty($scope['turn_in_progress'])) {
+            $streaming = true;
+        }
+        $st = strtolower(trim((string)($scope['status'] ?? $scope['turn_status'] ?? '')));
+        if (in_array($st, ['streaming', 'in_progress', 'running', 'pending', 'generating', 'thinking'], true)) {
+            $streaming = true;
+        }
+    }
+    foreach ($events as $ev) {
+        $name = strtolower(hatchEventName($ev));
+        $p = isset($ev['payload']) && is_array($ev['payload']) ? $ev['payload'] : [];
+        if (in_array($name, ['delta.message_done', 'message.done', 'turn.complete', 'turn.completed', 'chat.complete', 'run.completed', 'response.completed', 'stream.done'], true)) {
+            $done = true;
+            $streaming = false;
+            continue;
+        }
+        if (in_array($name, ['delta.text_append', 'message.delta', 'thinking', 'thought', 'tool.call', 'tool.start', 'tool.running'], true)
+            || (preg_match('/(tool|search|memory|think|thought|plan|progress|delta)/', $name) && !preg_match('/(done|complete|completed|finished|end)$/', $name))) {
+            $streaming = true;
+            $done = false;
+            continue;
+        }
+        if ($name === 'message.assistant') {
+            $evStreaming = !empty($ev['is_streaming']) || !empty($ev['streaming']) || !empty($ev['in_progress'])
+                || !empty($p['is_streaming']) || !empty($p['streaming']) || !empty($p['in_progress']);
+            $evStatus = strtolower(trim((string)($ev['status'] ?? $p['status'] ?? '')));
+            if ($evStreaming || in_array($evStatus, ['streaming', 'in_progress', 'running', 'pending', 'generating', 'partial'], true)) {
+                $streaming = true;
+                $done = false;
+            } elseif (!empty($ev['is_final']) || !empty($ev['final']) || !empty($ev['completed']) || !empty($p['is_final']) || !empty($p['final']) || !empty($p['completed']) || in_array($evStatus, ['completed', 'done', 'final', 'finished'], true)) {
+                $done = true;
+                $streaming = false;
+            }
+        }
+    }
+    return ['streaming' => $streaming, 'done' => $done];
 }
 
 function hatchIsRefusal(string $text): bool {
@@ -1499,7 +1614,7 @@ function hatchRunJob(array $account, array $job, ?string $sourceLocalPath = null
             if ($bytes === false || $bytes === '') {
                 throw new MuseApiException('上游参考图读取失败', 'fatal');
             }
-            $mime = (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes) ?: 'image/png';
+            $mime = detectMimeFromBytes($bytes, 'image/png');
             $ext = extFromMime($mime, 'png');
             $items[] = [
                 'type' => 'image',
@@ -1536,14 +1651,26 @@ function hatchRunJob(array $account, array $job, ?string $sourceLocalPath = null
         $mediaSig = '';
         $mediaStableAt = 0.0;
 
+        $reconnectFails = 0;
         while (true) {
             if (microtime(true) >= $deadline) {
                 throw new MuseApiException('上游生成超时' . ($bestText !== '' ? '（最后回复：' . mb_substr($bestText, 0, 120) . '）' : ''), 'transient');
             }
             if ($conn->isClosed()) {
-                $boot = hatchBootstrap($account);
-                $conn = new HatchConn($boot['ws_url'], $proxy);
-                $conn->register();
+                try {
+                    $boot = hatchBootstrap($account);
+                    $conn = new HatchConn($boot['ws_url'], $proxy);
+                    $conn->register();
+                    $reconnectFails = 0;
+                } catch (MuseApiException $e) {
+                    if ($e->kind === 'auth') throw $e;
+                    $reconnectFails++;
+                    if ($reconnectFails >= 5) {
+                        throw new MuseApiException('轮询期间重连网关连续失败：' . $e->getMessage(), 'transient');
+                    }
+                    usleep(2000000);
+                    continue;
+                }
             }
             try {
                 $hist = $conn->rpc('GET', '/chat/history', ['limit' => 120, 'session_id' => $sessionId], 20);
@@ -1573,6 +1700,7 @@ function hatchRunJob(array $account, array $job, ?string $sourceLocalPath = null
             }
             $after = array_slice($events, $userIdx + 1);
             $currentText = hatchLatestAssistantText($after);
+            $turnState = hatchAssistantTurnState($after, $payload);
             $media = $wantMedia ? hatchExtractMedia($after) : [];
             if ($currentText !== '') $bestText = $currentText;
             if ($media) $bestMedia = $media;
@@ -1636,9 +1764,14 @@ function hatchRunJob(array $account, array $job, ?string $sourceLocalPath = null
                         throw new MuseApiException('模型未生成媒体，仅返回文本：' . mb_substr($bestText, 0, 200), 'fatal');
                     }
                 }
-            } elseif ($textStableAt > 0.0 && ($now - $textStableAt) >= 2.0) {
-                if (strlen($bestText) > 64000) $bestText = mb_substr($bestText, 0, 60000);
-                return ['state' => 'done', 'media_url' => $bestText, 'local_media' => ''];
+            } elseif ($textStableAt > 0.0 && !$turnState['streaming']) {
+                $isPreamble = hatchIsPendingPreamble($bestText);
+                $charLen = function_exists('mb_strlen') ? mb_strlen($bestText, 'UTF-8') : strlen($bestText);
+                $waitSec = $isPreamble ? 60.0 : ($turnState['done'] ? 1.5 : ($charLen < 80 ? 18.0 : 10.0));
+                if (($now - $textStableAt) >= $waitSec) {
+                    if (strlen($bestText) > 64000) $bestText = mb_substr($bestText, 0, 60000);
+                    return ['state' => 'done', 'media_url' => $bestText, 'local_media' => ''];
+                }
             }
 
             usleep(500000);

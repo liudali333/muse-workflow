@@ -156,7 +156,7 @@ async function captureOne(opts) {
       if (!r.ok || !data.ok) {
         throw new Error('上传到号池失败：' + (data.error || ('HTTP ' + r.status)))
       }
-      console.log(`✅ 登录成功并已自动保存到号池：${data.name}（ID #${data.id}）`)
+      console.log(`✅ 登录成功并${data.updated ? '已自动更新' : '已自动保存'}到号池：${data.name}（ID #${data.id}）`)
     } else {
       console.log('\n✅ 已提取完整 Cookie（未提供 --server/--token，仅输出到终端）：\n')
       console.log(cookieStr)
