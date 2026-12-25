@@ -546,7 +546,7 @@ async function runWorkflowAuto() {
   ].filter(Boolean).join('、')
   const costNote = ownFree && estCost === 0 ? '使用您的专属号池免费（0 积分）' : `预计最多消耗 ${estCost} 积分（已跳过节点不执行）`
   const mergeNote = counts.video > 0 ? '\n全部完成后将自动合并各分镜视频并在任务列表展示完整成片。' : ''
-  if (!confirm(`将按顺序自动执行 ${steps.length} 个步骤（${summary}），每步完成后自动进入下一步。${mergeNote}\n${costNote}。\n\n继续？`)) return
+  if (!await uiConfirm(`将按顺序自动执行 ${steps.length} 个步骤（${summary}），每步完成后自动进入下一步。${mergeNote}\n${costNote}。\n\n继续？`, { title: '确认执行工作流', okText: '开始执行' })) return
 
   autoRunning = true
   autoAbort = false

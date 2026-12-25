@@ -477,11 +477,11 @@ function setupText(n,card,ta){
   ta.placeholder='输入文本，键入 @ 引用图片、视频或音频'
   const src=inputs(n).map(find).map(relaySource).find(a=>a&&isTextSource(a))
   if(src){
-    const follow=btn(card,src.kind==='split'?'等待分镜分配':'等待文字模型生成',()=>{
+    const follow=btn(card,src.kind==='split'?'等待分镜分配':'等待文字模型生成',async()=>{
       if(src.kind==='split'){
         const info=splitSourceInfo(src)
         const sec=matchSplitSection(n,parseStoryboardSections(info.text))
-        if(sec&&(!n.text||n.text===sec.content||confirm('用最新分块替换当前编辑内容？'))){
+        if(sec&&(!n.text||n.text===sec.content||await uiConfirm('用最新分块替换当前编辑内容？',{title:'替换内容',okText:'确认替换'}))){
           n.text=sec.content;n.followSplit=info.version;n.followJob=info.jobId;dirty=true
           cardOf(n).querySelector('textarea').value=n.text
           syncTextResults();renderOutputs();syncTabs()
@@ -489,7 +489,7 @@ function setupText(n,card,ta){
         return
       }
       const j=latestText(src)
-      if(j&&(!n.text||confirm('用最新提示词替换当前编辑内容？'))){
+      if(j&&(!n.text||await uiConfirm('用最新提示词替换当前编辑内容？',{title:'替换内容',okText:'确认替换'}))){
         fillResult(n,j);syncTextResults();renderOutputs()
       }
     },'sm followText')

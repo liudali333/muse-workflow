@@ -237,7 +237,7 @@ async function renderPool(){
       },'sm')
     }
     if(!a.mode.startsWith('model_'))btn(opRow,'删除',async()=>{
-      if(!confirm('确定删除号池账号 '+a.name+'？'))return
+      if(!await uiConfirm('确定删除号池账号 '+a.name+'？',{title:'删除号池账号',okText:'确认删除',danger:true}))return
       await api('pool_delete',{id:a.id})
       await renderPool();await refresh()
     },'sm danger')

@@ -88,7 +88,7 @@ async function renameBoardItem(b,isTpl=false){
 
 async function deleteBoardItem(b,isTpl=false){
   const msg=isTpl?'确定永久删除模板“'+b.title+'”？':'确定永久删除私有工作流“'+b.title+'”？'
-  if(!confirm(msg))return
+  if(!await uiConfirm(msg,{title:'删除工作流',okText:'确认删除',danger:true}))return
   await api('delete_board',{id:Number(b.id)})
   for(const t of flowTabs){
     if(Number(t.id)===Number(b.id)){
@@ -236,7 +236,7 @@ function renderAssetsPanel(q){
       btn(ops,'上画布',()=>addUploadedAssetToCanvas(item),'sm')
     }
     btn(ops,'删除',async()=>{
-      if(!confirm('确定删除素材「'+metaTitle+'」？删除后本地文件将一并清理且无法恢复。'))return
+      if(!await uiConfirm('确定删除素材「'+metaTitle+'」？删除后本地文件将一并清理且无法恢复。',{title:'删除素材',okText:'确认删除',danger:true}))return
       await api('asset_delete',{asset_id:item.id})
       assetItems=assetItems.filter(v=>Number(v.id)!==Number(item.id))
       if(state?.jobs)state.jobs=state.jobs.filter(v=>Number(v.id)!==Number(item.id))
@@ -252,7 +252,7 @@ function renderAssetsPanel(q){
 
 $('#admin').onclick=safe(async()=>{
   if(!nodes.length)throw Error('请先添加节点')
-  if(!confirm('发布独立模板？所有登录用户都能复制节点和提示词。上传素材不随模板发布，个人工作流仍然私密。'))return
+  if(!await uiConfirm('发布独立模板？所有登录用户都能复制节点和提示词。上传素材不随模板发布，个人工作流仍然私密。',{title:'发布模板',okText:'确认发布'}))return
   if(typeof syncGroupsIntoNodes==='function')syncGroupsIntoNodes(nodes)
   await api('save',{id:0,title:$('#title').value,nodes,shared:true,publish:true})
   await refresh();showPanel('templates');toast('已发布模板副本')

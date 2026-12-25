@@ -27,6 +27,28 @@ function toast(message){
   clearTimeout(toastTimer);$('#toast').textContent=message
   toastTimer=setTimeout(()=>$('#toast').textContent='',4500)
 }
+function uiConfirm(message,opts={}){
+  const dlg=$('#confirmModal')
+  if(!dlg)return Promise.resolve(window.confirm(message))
+  $('#confirmTitle').textContent=opts.title||'确认操作'
+  $('#confirmMsg').textContent=String(message||'')
+  const okBtn=$('#confirmOk'),cancelBtn=$('#confirmCancel')
+  okBtn.textContent=opts.okText||'确认'
+  cancelBtn.textContent=opts.cancelText||'取消'
+  okBtn.className=opts.danger?'danger':'go'
+  return new Promise(resolve=>{
+    const done=val=>{
+      okBtn.onclick=null;cancelBtn.onclick=null;dlg.oncancel=null
+      if(dlg.open)dlg.close()
+      resolve(val)
+    }
+    okBtn.onclick=()=>done(true)
+    cancelBtn.onclick=()=>done(false)
+    dlg.oncancel=e=>{e.preventDefault();done(false)}
+    if(!dlg.open)dlg.showModal()
+    okBtn.focus({preventScroll:true})
+  })
+}
 function lockScreen(message=''){
   $('#mailConfig').reset();$('#mailTest').reset();epoch++;$('#shell').hidden=true;$('#gate').hidden=false
   $('#credit').close();$('#loginError').textContent=message
@@ -218,20 +240,20 @@ function renderList(d){
     if(j.error)details.append(el('small',{class:'error'},j.error))
     if(j.state==='queued'){
       btn(details,'取消退分',async()=>{
-        if(!confirm('确定取消 '+person(j)+' 的排队任务 #'+j.id+' 并退还 '+j.cost+' 积分？'))return
+        if(!await uiConfirm('确定取消 '+person(j)+' 的排队任务 #'+j.id+' 并退还 '+j.cost+' 积分？',{title:'取消排队任务',okText:'确认取消',danger:true}))return
         await api('job_cancel',{id:j.id});toast('已取消并退分');await refresh()
       },'sm danger')
     }
     if(j.state==='running'||j.state==='poll'){
       btn(details,'中断转核对',async()=>{
-        if(!confirm('将 '+person(j)+' 的进行中任务 #'+j.id+' 中断并转为待核对？转入后可释放节点锁定，再决定重试或退分。'))return
+        if(!await uiConfirm('将 '+person(j)+' 的进行中任务 #'+j.id+' 中断并转为待核对？转入后可释放节点锁定，再决定重试或退分。',{title:'中断任务',okText:'确认中断',danger:true}))return
         await api('job_force_review',{id:j.id});toast('已转为待核对');await refresh()
       },'sm')
     }
     if(j.state==='review'){
       for(const [name,op] of [['重试','job_retry'],['退积分','refund']])btn(details,name,async()=>{
         const ref=j.remote?'（上游 ID: '+j.remote+'）':''
-        if(!confirm('请先核实上游结果'+ref+'。确定对 '+person(j)+' 的任务 #'+j.id+' 执行'+name+'？涉及 '+j.cost+' 积分。'))return
+        if(!await uiConfirm('请先核实上游结果'+ref+'。确定对 '+person(j)+' 的任务 #'+j.id+' 执行'+name+'？涉及 '+j.cost+' 积分。',{title:name,okText:'确认'+name,danger:op==='refund'}))return
         await api(op,{id:j.id});toast('操作完成');await refresh()
       },'sm')
     }
@@ -356,7 +378,7 @@ $('#creditForm').onsubmit=async e=>{
   const delta=Number($('#direction').value)*Number($('#points').value),reason=$('#reason').value.trim(),u=creditUser
   const after=Number(u.balance)+delta
   if(!reason||!Number.isSafeInteger(delta)||delta===0||after<0){$('#creditError').textContent='请核对积分和说明，余额不能为负';return}
-  if(!confirm('确认给 '+u.name+'（#'+u.id+'）'+(delta>0?'增加':'扣减')+num(Math.abs(delta))+' 积分？调整后余额为 '+num(after)+'。'))return
+  if(!await uiConfirm('确认给 '+u.name+'（#'+u.id+'）'+(delta>0?'增加':'扣减')+num(Math.abs(delta))+' 积分？调整后余额为 '+num(after)+'。',{title:'确认调整积分',okText:'确认调整',danger:delta<0}))return
   $('#submitCredit').disabled=true;$('#cancel').disabled=true
   try{
     const result=await api('admin_credit',{userId:Number(u.id),balance:Number(u.balance),delta,reason,token:creditToken})

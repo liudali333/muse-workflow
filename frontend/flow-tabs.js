@@ -31,9 +31,9 @@ function activateFlow(t,restoring=false){
   draw();paintView();results();renderPanel();syncTabs()
   if(!restoring)safe(()=>refresh())()
 }
-function closeFlow(t){
+async function closeFlow(t){
   guardFlow();snapshotFlow()
-  if(t.dirty&&!confirm('关闭“'+t.title+'”并放弃未保存的修改？'))return
+  if(t.dirty&&!await uiConfirm('关闭“'+t.title+'”并放弃未保存的修改？',{title:'关闭标签',okText:'放弃并关闭',danger:true}))return
   const i=flowTabs.indexOf(t)
   flowTabs.splice(i,1)
   if(t!==activeFlow)return syncTabs()

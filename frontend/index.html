@@ -189,22 +189,31 @@
   <div id="poolBody"></div>
 </dialog>
 
+<dialog id="confirmModal" role="alertdialog" aria-modal="true" data-testid="confirm-dialog">
+  <div class="dialogBar"><h3 id="confirmTitle">确认操作</h3></div>
+  <div id="confirmMsg" style="white-space:pre-line;line-height:1.65;max-width:min(420px,82vw);margin-bottom:18px;color:#d6deec"></div>
+  <div class="row" style="justify-content:flex-end;gap:10px">
+    <button type="button" id="confirmCancel" data-action="cancel">取消</button>
+    <button type="button" id="confirmOk" class="go" data-action="confirm">确认</button>
+  </div>
+</dialog>
+
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="cine-film.js?v=cine1"></script>
 <script src="cine-theme.js?v=cine3"></script>
 <script src="qr.js"></script>
-<script src="pool-ui.js?v=cine1"></script>
-<script src="app.js?v=cine8"></script>
+<script src="pool-ui.js?v=cine2"></script>
+<script src="app.js?v=cine9"></script>
 <script src="auth.js?v=glass1"></script>
 <script src="story.js?v=cine4"></script>
 <script src="canvas.js?v=cine10"></script>
-<script src="studio.js?v=cine12"></script>
+<script src="studio.js?v=cine13"></script>
 <script src="nodes.js?v=cine8"></script>
-<script src="text-nodes.js?v=cine7"></script>
-<script src="ports.js?v=cine7"></script>
-<script src="groups.js?v=cine8"></script>
-<script src="flow-tabs.js?v=cine9"></script>
+<script src="text-nodes.js?v=cine8"></script>
+<script src="ports.js?v=cine8"></script>
+<script src="groups.js?v=cine9"></script>
+<script src="flow-tabs.js?v=cine10"></script>
 <script src="workflow.js?v=cine10"></script>
 </body>
 </html>

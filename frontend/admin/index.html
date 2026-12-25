@@ -105,9 +105,17 @@
     <div class="row actions"><button type="button" id="cancel">取消</button><button class="go" id="submitCredit">确认调整</button></div>
   </form>
 </dialog>
+<dialog id="confirmModal" role="alertdialog" aria-modal="true" data-testid="confirm-dialog">
+  <div class="dialogBar"><h3 id="confirmTitle">确认操作</h3></div>
+  <div id="confirmMsg" style="white-space:pre-line;line-height:1.65;max-width:min(420px,82vw);margin-bottom:18px;color:#d6deec"></div>
+  <div class="row" style="justify-content:flex-end;gap:10px">
+    <button type="button" id="confirmCancel" data-action="cancel">取消</button>
+    <button type="button" id="confirmOk" class="go" data-action="confirm">确认</button>
+  </div>
+</dialog>
 <div id="toast" role="status"></div>
 <script src="../cine-film.js?v=cine1"></script>
 <script src="../cine-theme.js?v=cine3"></script>
-<script src="../pool-ui.js?v=cine1"></script>
-<script src="admin.js?v=cine2"></script>
+<script src="../pool-ui.js?v=cine2"></script>
+<script src="admin.js?v=cine3"></script>
 </body></html>

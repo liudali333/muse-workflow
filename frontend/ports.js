@@ -88,9 +88,9 @@ function relaySelector(card,n){
     s.add(new Option('输出 #'+(nodes.indexOf(a)+1)+' · '+nodeTitle(a),String(i)))
   })
   s.value=String(n.channel||0)
-  s.onchange=()=>{
+  s.onchange=async()=>{
     const children=nodes.filter(v=>inputs(v).includes(n.id))
-    if(children.length&&!confirm('切换输出会断开右侧连线，继续？')){s.value=String(n.channel||0);return}
+    if(children.length&&!await uiConfirm('切换输出会断开右侧连线，继续？',{title:'切换输出',okText:'确认切换',danger:true})){s.value=String(n.channel||0);return}
     for(const child of children)disconnect(child,n.id)
     n.channel=Number(s.value);dirty=true;draw()
   }

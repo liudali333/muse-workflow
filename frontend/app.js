@@ -85,6 +85,28 @@ function modal(title){
   $('#heading').textContent=title
   $('#modal').showModal()
 }
+function uiConfirm(message,opts={}){
+  const dlg=$('#confirmModal')
+  if(!dlg)return Promise.resolve(window.confirm(message))
+  $('#confirmTitle').textContent=opts.title||'确认操作'
+  $('#confirmMsg').textContent=String(message||'')
+  const okBtn=$('#confirmOk'),cancelBtn=$('#confirmCancel')
+  okBtn.textContent=opts.okText||'确认'
+  cancelBtn.textContent=opts.cancelText||'取消'
+  okBtn.className=opts.danger?'danger':'go'
+  return new Promise(resolve=>{
+    const done=val=>{
+      okBtn.onclick=null;cancelBtn.onclick=null;dlg.oncancel=null
+      if(dlg.open)dlg.close()
+      resolve(val)
+    }
+    okBtn.onclick=()=>done(true)
+    cancelBtn.onclick=()=>done(false)
+    dlg.oncancel=e=>{e.preventDefault();done(false)}
+    if(!dlg.open)dlg.showModal()
+    okBtn.focus({preventScroll:true})
+  })
+}
 function add(kind,x,y,text='',from=''){
   const n={id:'n'+crypto.randomUUID().replaceAll('-',''),kind,x,y,text,from,ratio:'16:9',duration:10}
   nodes.push(n)
@@ -253,7 +275,7 @@ function results(){
     head.append(el('span',{},summary))
     if(j.state==='queued'){
       btn(head,'取消排队',async()=>{
-        if(!confirm('取消排队中的任务 #'+j.id+' 并退还 '+j.cost+' 积分？'))return
+        if(!await uiConfirm('取消排队中的任务 #'+j.id+' 并退还 '+j.cost+' 积分？',{title:'取消排队',okText:'确认取消',danger:true}))return
         await api('job_cancel',{id:j.id})
         toast('已取消排队，积分已退还')
         await refresh()
@@ -356,7 +378,7 @@ async function run(n){
     const head=q.cost===0&&q.own_pool
       ?'使用您的专属 Muse 账号执行，本次免费（0 积分）。'
       :'执行已保存的工作流，共扣 '+q.cost+' 积分。'+(q.own_pool?'（其中默认 Muse 步骤走专属账号免费）':'')
-    if(!confirm(head+tip+refs+'\n继续？'))return
+    if(!await uiConfirm(head+tip+refs+'\n继续？',{title:q.cost===0?'确认执行（免费）':'确认扣除积分并执行',okText:q.cost===0?'免费执行':'确认扣 '+q.cost+' 积分'}))return
     await api('run',{node:n.id,token:crypto.randomUUID(),cost:q.cost})
     toast('任务已入队，号池正在调度执行')
     await refresh()
@@ -396,7 +418,7 @@ $('#library').onclick=safe(async()=>{
         $('#modal').close();await refresh()
       },'sm go')
       btn(row,'确认退款',async()=>{
-        if(confirm('确认退还 '+j.cost+' 积分？')){await api('refund',{id:j.id});$('#modal').close();await refresh()}
+        if(await uiConfirm('确认退还 '+j.cost+' 积分？',{title:'确认退款',okText:'确认退还',danger:true})){await api('refund',{id:j.id});$('#modal').close();await refresh()}
       },'sm danger')
       box.append(row)
       side.append(box)
@@ -458,6 +480,6 @@ document.addEventListener('keydown',e=>{
     safe(async()=>{await save();toast($('#shared').checked?'模板已保存':'已保存')})()
   }
 })
-$('#exit').onclick=safe(async()=>{guardFlow();if(unsavedFlows()&&!confirm('退出将丢失所有标签中未保存的修改，确定退出？'))return;await api('logout');clearWorkspace();location.reload()})
+$('#exit').onclick=safe(async()=>{guardFlow();if(unsavedFlows()&&!await uiConfirm('退出将丢失所有标签中未保存的修改，确定退出？',{title:'确认退出',okText:'确认退出',danger:true}))return;await api('logout');clearWorkspace();location.reload()})
 $('#auth').oncancel=e=>e.preventDefault()
 $('#title').oninput=$('#shared').onchange=()=>{dirty=true;syncTabs()}
