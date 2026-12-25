@@ -87,6 +87,34 @@ function listUserAssets(int $uid): array {
     return $rows;
 }
 
+function deleteUserAsset(int $uid, int $assetId): bool {
+    check($uid > 0 && $assetId > 0, '参数无效');
+    beginWriteTransaction();
+    $row = query(
+        "SELECT id, local_media FROM jobs WHERE id=? AND owner=? AND state='done' AND kind IN ('image','video','audio')" . forUpdateSql(),
+        $assetId, $uid
+    )->fetch();
+    check((bool)$row, '素材不存在或无权删除');
+    $inUse = query("SELECT id FROM jobs WHERE source_id=? AND state IN ('queued','running','poll') LIMIT 1", $assetId)->fetchColumn();
+    check(!$inUse, '该素材正被进行中的任务引用，请等待完成后再删除');
+    check(query('DELETE FROM jobs WHERE id=? AND owner=?', $assetId, $uid)->rowCount() === 1, '删除失败');
+    $localName = trim((string)($row['local_media'] ?? ''));
+    $stillUsed = false;
+    if ($localName !== '') {
+        $stillUsed = (bool)query('SELECT id FROM jobs WHERE local_media=? LIMIT 1', $localName)->fetchColumn();
+    }
+    db()->commit();
+    if ($localName !== '' && !$stillUsed) {
+        try {
+            $file = localMediaFile($localName);
+            if (is_file($file)) @unlink($file);
+        } catch (Throwable) {
+            // ignore invalid filename or filesystem unlink failure
+        }
+    }
+    return true;
+}
+
 function findFfmpegBin(): ?string {
     $candidates = [];
     $cfg = trim((string)(getenv('MUSE_FFMPEG_BIN') ?: appConfig('ffmpeg_bin', '')));

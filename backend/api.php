@@ -368,6 +368,9 @@ function api(array $p): mixed {
     if ($op === 'assets_list') {
         return listUserAssets($uid);
     }
+    if ($op === 'asset_delete') {
+        return deleteUserAsset($uid, (int)($p['asset_id'] ?? $id));
+    }
     if ($op === 'merge_workflow_videos') {
         return mergeWorkflowVideos($uid, $id, is_array($p['job_ids'] ?? null) ? $p['job_ids'] : [], (string)($p['title'] ?? ''));
     }

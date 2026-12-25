@@ -235,6 +235,15 @@ function renderAssetsPanel(q){
     if(item.source==='upload'){
       btn(ops,'上画布',()=>addUploadedAssetToCanvas(item),'sm')
     }
+    btn(ops,'删除',async()=>{
+      if(!confirm('确定删除素材「'+metaTitle+'」？删除后本地文件将一并清理且无法恢复。'))return
+      await api('asset_delete',{asset_id:item.id})
+      assetItems=assetItems.filter(v=>Number(v.id)!==Number(item.id))
+      if(state?.jobs)state.jobs=state.jobs.filter(v=>Number(v.id)!==Number(item.id))
+      if(typeof results==='function')results()
+      renderPanel()
+      toast('素材已删除')
+    },'sm danger')
     card.append(mediaBox,meta,ops)
     grid.append(card)
   }
