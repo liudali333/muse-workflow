@@ -368,8 +368,14 @@ function api(array $p): mixed {
     if ($op === 'assets_list') {
         return listUserAssets($uid);
     }
+    if ($op === 'asset_rename') {
+        return renameUserAsset($uid, (int)($p['asset_id'] ?? $id), (string)($p['name'] ?? ''));
+    }
     if ($op === 'asset_delete') {
         return deleteUserAsset($uid, (int)($p['asset_id'] ?? $id));
+    }
+    if ($op === 'asset_delete_batch') {
+        return deleteUserAssetsBatch($uid, is_array($p['asset_ids'] ?? null) ? $p['asset_ids'] : []);
     }
     if ($op === 'merge_workflow_videos') {
         return mergeWorkflowVideos($uid, $id, is_array($p['job_ids'] ?? null) ? $p['job_ids'] : [], (string)($p['title'] ?? ''));
@@ -420,6 +426,66 @@ function api(array $p): mixed {
         );
         check(query('DELETE FROM boards WHERE id=? AND owner=? AND shared=0', $id, $uid)->rowCount() === 1, '删除失败');
         return db()->commit();
+    }
+
+    if ($op === 'delete_boards_batch') {
+        $rawIds = is_array($p['board_ids'] ?? null) ? $p['board_ids'] : [];
+        $ids = [];
+        foreach ($rawIds as $raw) {
+            $bid = (int)$raw;
+            if ($bid > 0 && !in_array($bid, $ids, true)) $ids[] = $bid;
+            if (count($ids) >= 100) break;
+        }
+        check(count($ids) > 0, '请先选择要删除的工作流');
+        $deleted = [];
+        $skipped = [];
+        foreach ($ids as $bid) {
+            beginWriteTransaction();
+            try {
+                $b = query('SELECT id, owner, shared FROM boards WHERE id=?' . forUpdateSql(), $bid)->fetch();
+                if (!$b) {
+                    db()->rollBack();
+                    $skipped[] = ['id' => $bid, 'reason' => '不存在'];
+                    continue;
+                }
+                if ((int)$b['shared'] === 1) {
+                    if (!$u['admin']) {
+                        db()->rollBack();
+                        $skipped[] = ['id' => $bid, 'reason' => '无权删除模板'];
+                        continue;
+                    }
+                    if (query('DELETE FROM boards WHERE id=? AND shared=1', $bid)->rowCount() === 1) {
+                        db()->commit();
+                        $deleted[] = $bid;
+                    } else {
+                        db()->rollBack();
+                        $skipped[] = ['id' => $bid, 'reason' => '删除失败'];
+                    }
+                    continue;
+                }
+                if ((int)$b['owner'] !== $uid) {
+                    db()->rollBack();
+                    $skipped[] = ['id' => $bid, 'reason' => '无权删除'];
+                    continue;
+                }
+                if (query("SELECT id FROM jobs WHERE owner=? AND board=? AND state IN ('queued','running','poll') LIMIT 1", $uid, $bid)->fetchColumn()) {
+                    db()->rollBack();
+                    $skipped[] = ['id' => $bid, 'reason' => '有进行中的任务'];
+                    continue;
+                }
+                if (query('DELETE FROM boards WHERE id=? AND owner=? AND shared=0', $bid, $uid)->rowCount() === 1) {
+                    db()->commit();
+                    $deleted[] = $bid;
+                } else {
+                    db()->rollBack();
+                    $skipped[] = ['id' => $bid, 'reason' => '删除失败'];
+                }
+            } catch (Throwable $e) {
+                if (db()->inTransaction()) db()->rollBack();
+                $skipped[] = ['id' => $bid, 'reason' => $e->getMessage()];
+            }
+        }
+        return ['deleted' => $deleted, 'skipped' => $skipped, 'count' => count($deleted)];
     }
 
     if ($op === 'save') {
@@ -544,7 +610,8 @@ try {
     if (isset($_GET['upload'])) {
         $uid=(int)($_SESSION['uid'] ?? 0);
         session_write_close();
-        echo json_encode(uploadAsset($uid,(string)$_GET['upload'],$_FILES['asset'] ?? []));
+        $skipDup = ($_GET['skip_dup'] ?? '') === '1';
+        echo json_encode(uploadAsset($uid,(string)$_GET['upload'],$_FILES['asset'] ?? [],$skipDup));
         exit;
     }
     if (isset($_GET['upload_merged'])) {

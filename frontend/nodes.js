@@ -57,7 +57,7 @@ function chooseNode(x,y){
 board.ondblclick=e=>{
   if(!e.target.closest('article')){e.preventDefault();chooseNode(e.clientX,e.clientY)}
 }
-$('#chooseNode').onclick=()=>{
+if($('#chooseNode'))$('#chooseNode').onclick=()=>{
   const r=board.getBoundingClientRect()
   chooseNode(r.left+r.width/2,r.top+r.height/2)
 }
@@ -128,10 +128,11 @@ function mediaBlock(parent,kind,id,filename){
   btn(parent,'预览',()=>{media.pause?.();previewJob({kind,id})},'sm previewBtn')
   parent.append(el('a',{href:url,download:filename||'muse-'+id},'下载素材'))
 }
-async function uploadFile(kind,f){
+async function uploadFile(kind,f,opts={}){
   if(f.size>(kind==='image'?16:100)*1048576)throw Error('图片最多 16 MB，音视频最多 100 MB')
   const body=new FormData();body.append('asset',f)
-  const r=await fetch(apiUrl('api.php?upload='+kind),{method:'POST',headers:{'X-Muse':'1'},credentials:API_BASE?'include':'same-origin',body})
+  const qs='api.php?upload='+encodeURIComponent(kind)+(opts.skipDup?'&skip_dup=1':'')
+  const r=await fetch(apiUrl(qs),{method:'POST',headers:{'X-Muse':'1'},credentials:API_BASE?'include':'same-origin',body})
   if(!r.headers.get('content-type')?.includes('application/json'))throw Error('上传失败，请检查服务器上传大小限制')
   const v=await r.json()
   if(!r.ok)throw Error(v.error||'上传失败')

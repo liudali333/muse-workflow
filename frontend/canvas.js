@@ -225,6 +225,7 @@ function wire(e,n){
   p.setAttribute('class','wire-draft')
   p.setAttribute('stroke',portColors[signalOf(n)])
   highlightPorts(signalOf(n))
+  if(typeof linksHidden!=='undefined'&&linksHidden)svg.style.display=''
   svg.append(p)
   let moved=false
   drag(e,(dx,dy,v)=>{
@@ -233,6 +234,7 @@ function wire(e,n){
     curve(p,n,(v.clientX-board.getBoundingClientRect().left-panX)/z,(v.clientY-board.getBoundingClientRect().top-panY)/z)
   },v=>{
     p.remove();highlightPorts()
+    if(typeof linksHidden!=='undefined'&&linksHidden)svg.style.display='none'
     if(!moved)return
     out.addEventListener('click',ev=>ev.stopImmediatePropagation(),{capture:true,once:true,signal:AbortSignal.timeout(250)})
     if(v.type!=='pointerup')return

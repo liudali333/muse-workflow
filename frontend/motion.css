@@ -1,0 +1,14 @@
+
+@keyframes cf-rise{from{opacity:0;transform:translateY(18px);filter:blur(8px)}}
+@keyframes cf-flow{to{background-position:200% 50%}}
+@keyframes cf-breathe{to{transform:scale(.77);box-shadow:0 0 48px #91caff88}}
+.cf-rise{animation:cf-rise .78s ease-out both}
+.cf-shine{color:transparent;background:linear-gradient(105deg,#fff 20%,#f0adbe,#8de0ff,#fff 80%) 0 50%/200% 100%;background-clip:text;animation:cf-flow 5s linear infinite}
+.cf-aurora{background:radial-gradient(ellipse at 30% 15%,#a45178,transparent 48%),radial-gradient(ellipse at 65% 85%,#296791,transparent 48%),#141626;background-size:200% 100%;animation:cf-flow 13s ease-in-out infinite alternate}
+.cf-beam{border:2px solid transparent;background:linear-gradient(#141626,#141626) padding-box,linear-gradient(105deg,#393953 35%,#fff,#76ceff,#393953 65%) border-box;background-size:200% 100%;animation:cf-flow 3s linear infinite}
+.cf-orb{display:inline-block;width:60px;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 30% 25%,white,#e8b9d0 22%,#598bdd 55%,#121631 80%);animation:cf-breathe 1.5s ease-in-out infinite alternate}
+.cf-lift{transition:transform .22s,box-shadow .22s}
+.cf-lift:is(:hover,:focus-visible){transform:translateY(-6px);box-shadow:0 12px 35px #8acbff50}
+.cf-still :is(.cf-rise,.cf-shine,.cf-aurora,.cf-beam,.cf-orb,.cf-lift){animation:none;transition:none;transform:none}
+@media(prefers-reduced-motion:reduce){:is(.cf-rise,.cf-shine,.cf-aurora,.cf-beam,.cf-orb,.cf-lift){animation:none;transition:none;transform:none!important}}
+@media(forced-colors:active){.cf-shine{color:CanvasText}}

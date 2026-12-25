@@ -70,9 +70,9 @@ function drawMap(){
     c.restore()
   }
 
-  // 1. Draw smooth Bezier cables matching main canvas ports
+  // 1. Draw smooth Bezier cables matching main canvas ports (skipped when links are hidden to save CPU/memory)
   const byId=new Map(blocks.map(b=>[b.n.id,b]))
-  for(const b of blocks){
+  if(!(typeof linksHidden!=='undefined'&&linksHidden))for(const b of blocks){
     for(const key of inputs(b.n)){
       const a=byId.get(key)
       if(!a)continue
@@ -303,7 +303,9 @@ function workflowStatusRow(){
   if(!running&&!merging)return null
   const row=el('div',{class:'task mergedTask mergedLive'})
   const top=el('div',{class:'jobTop'})
-  top.append(el('strong',{class:'mergedTitle'},merging?'🎬 正在合并分镜成片':'▶ 工作流运行中'))
+  const titleWrap=el('strong',{class:'mergedTitle liveTitleWrap'})
+  titleWrap.append(el('span',{class:'cf-orb liveOrb','aria-hidden':'true'}),el('span',{},merging?'正在合并分镜成片':'工作流运行中'))
+  top.append(titleWrap)
   top.append(el('small',{class:'running'},merging?'合并中':'进行中'))
   row.append(top)
   const prog=el('progress',{'aria-label':merging?'正在合并':'运行中'})

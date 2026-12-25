@@ -1,8 +1,37 @@
 <?php
 declare(strict_types=1);
 
-function uploadAsset(int $uid, string $kind, array $file): array {
+function ensureAssetNameColumn(): void {
+    static $ready = false;
+    if ($ready) return;
+    if (isSqlite()) {
+        $cols = array_column(query('PRAGMA table_info(jobs)')->fetchAll(), 'name');
+        if (!in_array('asset_name', $cols, true)) {
+            db()->exec("ALTER TABLE jobs ADD COLUMN asset_name TEXT NOT NULL DEFAULT ''");
+        }
+        $ready = true;
+        return;
+    }
+    try {
+        query('SELECT asset_name FROM jobs LIMIT 1')->fetchColumn();
+    } catch (PDOException $e) {
+        if ($e->getCode() !== '42S22') throw $e;
+        db()->exec("ALTER TABLE jobs ADD COLUMN asset_name VARCHAR(120) NOT NULL DEFAULT ''");
+    }
+    $ready = true;
+}
+
+function cleanAssetName(string $raw): string {
+    $s = trim(preg_replace('/[\r\n\t]+/u', ' ', $raw) ?? $raw);
+    if (strlen($s) > 120) {
+        $s = function_exists('mb_strcut') ? trim(mb_strcut($s, 0, 120, 'UTF-8')) : trim(substr($s, 0, 120));
+    }
+    return $s;
+}
+
+function uploadAsset(int $uid, string $kind, array $file, bool $skipDup = false): array {
     check($uid > 0 && query('SELECT id FROM users WHERE id=?', $uid)->fetchColumn(), '请先登录');
+    ensureAssetNameColumn();
     $types = [
         'image'=>['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp'],
         'audio'=>['audio/mpeg'=>'mp3','audio/wav'=>'wav','audio/x-wav'=>'wav','audio/mp4'=>'m4a','audio/x-m4a'=>'m4a','audio/ogg'=>'ogg'],
@@ -41,11 +70,21 @@ function uploadAsset(int $uid, string $kind, array $file): array {
     $name = 'asset_'.$token.'.'.$ext;
     $path = localMediaFile($name);
     check(is_writable(dirname($path)),'素材目录不可写，请检查 backend/storage/media 的 PHP 写入权限');
+    $origName = cleanAssetName((string)pathinfo((string)($file['name'] ?? ''), PATHINFO_FILENAME));
+    if ($skipDup && $origName !== '') {
+        $dup = query(
+            "SELECT id, asset_name FROM jobs WHERE owner=? AND state='done' AND kind=? AND LOWER(asset_name)=LOWER(?) LIMIT 1",
+            $uid, $kind, $origName
+        )->fetch();
+        if ($dup) {
+            return ['id' => (int)$dup['id'], 'ext' => $ext, 'asset_name' => (string)$dup['asset_name'], 'skipped' => true, 'reason' => 'duplicate'];
+        }
+    }
     beginWriteTransaction();
     query('SELECT id FROM users WHERE id=?'.forUpdateSql(), $uid)->fetchColumn();
     $limit = (int)(getenv('MUSE_DAILY_UPLOAD_LIMIT') ?: 500);
     check(query("SELECT COUNT(*) FROM jobs WHERE owner=? AND board=0 AND node='asset' AND created_at>=" . agoSql(86400), $uid)->fetchColumn() < $limit, '已达到当日上传上限');
-    query("INSERT INTO jobs(owner,board,node,token,kind,prompt,ratio,duration,cost,state,local_media) VALUES(?,0,'asset',?,?,'','1:1',5,0,'done',?)", $uid,$token,$kind,$name);
+    query("INSERT INTO jobs(owner,board,node,token,kind,prompt,ratio,duration,cost,state,local_media,asset_name) VALUES(?,0,'asset',?,?,'','1:1',5,0,'done',?,?)", $uid,$token,$kind,$name,$origName);
     $id=(int)db()->lastInsertId();
     check(@move_uploaded_file($tmp,$path),'素材保存失败，请检查媒体目录权限和磁盘空间');
     try {
@@ -54,24 +93,37 @@ function uploadAsset(int $uid, string $kind, array $file): array {
         @unlink($path);
         throw $e;
     }
-    return ['id'=>$id,'ext'=>$ext];
+    return ['id'=>$id,'ext'=>$ext,'asset_name'=>$origName];
 }
 
 function imageAsset(int $uid, array $step): ?int {
     foreach ($step['mentionOnly'] ?? [] as $tag=>$assetId) {
-        $kind=str_starts_with($tag,'@音频')?'audio':'video';
-        check((bool)query("SELECT id FROM jobs WHERE id=? AND owner=? AND board=0 AND node='asset' AND kind=? AND state='done'", $assetId,$uid,$kind)->fetchColumn(), '请重新加载 '.$tag);
+        $kind=str_starts_with($tag,'@音频')?'audio':(str_starts_with($tag,'@视频')?'video':'image');
+        check((bool)query("SELECT id FROM jobs WHERE id=? AND owner=? AND kind=? AND state='done'", $assetId,$uid,$kind)->fetchColumn(), '请重新加载 '.$tag);
     }
     if (empty($step['assetSource'])) return null;
     $id=(int)$step['assetSource'];
-    check((bool)query("SELECT id FROM jobs WHERE id=? AND owner=? AND board=0 AND node='asset' AND kind='image' AND state='done'", $id,$uid)->fetchColumn(), '请重新加载图片素材');
+    check((bool)query("SELECT id FROM jobs WHERE id=? AND owner=? AND kind='image' AND state='done'", $id,$uid)->fetchColumn(), '请重新加载图片素材');
     return $id;
+}
+
+function renameUserAsset(int $uid, int $assetId, string $name): array {
+    check($uid > 0, '请先登录');
+    check($assetId > 0, '资产 ID 无效');
+    $clean = cleanAssetName($name);
+    check($clean !== '' && strlen($clean) <= 120, '请填写资产名称，最多 120 字节');
+    ensureAssetNameColumn();
+    $row = query("SELECT id FROM jobs WHERE id=? AND owner=? AND state='done' AND kind IN ('image','video','audio')", $assetId, $uid)->fetch();
+    check((bool)$row, '资产不存在或无权修改');
+    query('UPDATE jobs SET asset_name=? WHERE id=? AND owner=?', $clean, $assetId, $uid);
+    return ['id' => $assetId, 'asset_name' => $clean];
 }
 
 function listUserAssets(int $uid): array {
     check($uid > 0, '请先登录');
+    ensureAssetNameColumn();
     $rows = query(
-        "SELECT j.id, j.board, j.node, j.kind, j.prompt, j.ratio, j.duration, j.local_media, j.created_at, b.title AS board_title
+        "SELECT j.id, j.board, j.node, j.kind, j.prompt, j.asset_name, j.ratio, j.duration, j.local_media, j.created_at, b.title AS board_title
          FROM jobs j
          LEFT JOIN boards b ON b.id = j.board
          WHERE j.owner = ? AND j.state = 'done' AND j.kind IN ('image', 'video', 'audio')
@@ -113,6 +165,27 @@ function deleteUserAsset(int $uid, int $assetId): bool {
         }
     }
     return true;
+}
+
+function deleteUserAssetsBatch(int $uid, array $assetIds): array {
+    check($uid > 0, '请先登录');
+    $ids = [];
+    foreach ($assetIds as $raw) {
+        $n = (int)$raw;
+        if ($n > 0 && !in_array($n, $ids, true)) $ids[] = $n;
+        if (count($ids) >= 120) break;
+    }
+    check(count($ids) > 0, '请先选择要删除的资产');
+    $deleted = [];
+    $skipped = [];
+    foreach ($ids as $aid) {
+        try {
+            if (deleteUserAsset($uid, $aid)) $deleted[] = $aid;
+        } catch (DomainException $e) {
+            $skipped[] = ['id' => $aid, 'reason' => $e->getMessage()];
+        }
+    }
+    return ['deleted' => $deleted, 'skipped' => $skipped, 'count' => count($deleted)];
 }
 
 function findFfmpegBin(): ?string {

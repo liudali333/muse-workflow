@@ -7,11 +7,30 @@ const statusText={active:'活跃',cooldown:'冷却中',invalid:'已失效',disab
 const jobStateText={queued:'排队中',running:'生成中',poll:'渲染中',failed:'失败，积分已退',review:'待人工核对',done:'已完成'}
 let nodes=[],id=0,version=0,state,link='',timer,busy=false,dirty=false,stamp=0
 let poolTab='list', editingAcc=null
+let linksHidden=localStorage.getItem('muse.linksHidden')==='1'
 
-function toast(msg){
-  clearTimeout(timer)
-  $('#toast').textContent=msg
-  timer=setTimeout(()=>$('#toast').textContent='',4500)
+function toast(msg,tone=''){
+  const host=$('#toast')
+  if(!host)return
+  const text=String(msg||'').trim()
+  if(!text){host.replaceChildren();return}
+  const kind=tone||(/失败|错误|无效|不足|超过|不可用|请先|未找到|不能|超时|过期/.test(text)?'err':/已|完成|成功|✅|🎬/.test(text)?'ok':'info')
+  // Deduplicate identical consecutive toast text
+  const prev=host.lastElementChild
+  if(prev&&prev.dataset.text===text){prev.remove()}
+  while(host.childElementCount>=3)host.firstElementChild.remove()
+  const item=el('div',{class:'toastItem toast-'+kind,'data-text':text})
+  item.append(el('span',{class:'toastDot','aria-hidden':'true'}),el('span',{class:'toastText'},text))
+  const close=el('button',{type:'button',class:'toastClose','aria-label':'关闭提示'},'×')
+  let t=0
+  const dismiss=()=>{clearTimeout(t);item.remove()}
+  const arm=()=>{clearTimeout(t);t=setTimeout(dismiss,kind==='err'?5600:4000)}
+  close.onclick=dismiss
+  item.onpointerenter=()=>clearTimeout(t)
+  item.onpointerleave=arm
+  item.append(close)
+  host.append(item)
+  arm()
 }
 function modalNote(msg,ok=false){
   const box=$('#modalNote')
@@ -23,25 +42,30 @@ function modalNote(msg,ok=false){
   box.style.color=ok?'#b8f5d6':'#ffd2dc'
   box.hidden=false
 }
-const activeHandlers=new WeakSet()
-function safe(fn){return async e=>{
-  const target=e?.currentTarget
-  if(target instanceof HTMLButtonElement){
-    if(activeHandlers.has(target))return
-    activeHandlers.add(target)
-    target.setAttribute('aria-busy','true')
-  }
-  try{await fn(e)}catch(err){
-    if($('#auth').open) $('#error').textContent=err.message
-    else if($('#modal')?.open) modalNote(err.message)
-    else toast(err.message)
-  }finally{
+const activeHandlers=new WeakSet(),safeFns=new WeakSet()
+function safe(fn){
+  if(safeFns.has(fn))return fn
+  const wrapped=async e=>{
+    const target=e?.currentTarget
     if(target instanceof HTMLButtonElement){
-      activeHandlers.delete(target)
-      target.removeAttribute('aria-busy')
+      if(activeHandlers.has(target))return
+      activeHandlers.add(target)
+      target.setAttribute('aria-busy','true')
+    }
+    try{await fn(e)}catch(err){
+      if($('#auth').open) $('#error').textContent=err.message
+      else if($('#modal')?.open) modalNote(err.message)
+      else toast(err.message)
+    }finally{
+      if(target instanceof HTMLButtonElement){
+        activeHandlers.delete(target)
+        target.removeAttribute('aria-busy')
+      }
     }
   }
-}}
+  safeFns.add(wrapped)
+  return wrapped
+}
 async function api(op,data={}){
   if(location.protocol==='file:')throw Error('请通过本地 HTTP 服务访问（如 php -S 127.0.0.1:8080 -t frontend backend/router.php）')
   const r=await fetch(apiUrl('api.php'),{method:'POST',headers:{'X-Muse':'1','Content-Type':'application/json'},credentials:API_BASE?'include':'same-origin',body:JSON.stringify({op,id,version,...data})})
@@ -107,6 +131,30 @@ function uiConfirm(message,opts={}){
     okBtn.focus({preventScroll:true})
   })
 }
+function uiPrompt(message,defaultValue='',opts={}){
+  const dlg=$('#promptModal')
+  if(!dlg)return Promise.resolve(window.prompt(message,defaultValue))
+  $('#promptTitle').textContent=opts.title||'输入内容'
+  $('#promptMsg').textContent=String(message||'')
+  const input=$('#promptInput'),okBtn=$('#promptOk'),cancelBtn=$('#promptCancel'),form=$('#promptForm')
+  input.value=String(defaultValue||'')
+  input.placeholder=opts.placeholder||''
+  input.maxLength=opts.maxLength||120
+  okBtn.textContent=opts.okText||'保存'
+  cancelBtn.textContent=opts.cancelText||'取消'
+  return new Promise(resolve=>{
+    const done=val=>{
+      form.onsubmit=null;cancelBtn.onclick=null;dlg.oncancel=null
+      if(dlg.open)dlg.close()
+      resolve(val)
+    }
+    form.onsubmit=e=>{e.preventDefault();done(input.value)}
+    cancelBtn.onclick=()=>done(null)
+    dlg.oncancel=e=>{e.preventDefault();done(null)}
+    if(!dlg.open)dlg.showModal()
+    input.focus({preventScroll:true});input.select()
+  })
+}
 function add(kind,x,y,text='',from=''){
   const n={id:'n'+crypto.randomUUID().replaceAll('-',''),kind,x,y,text,from,ratio:'16:9',duration:10}
   nodes.push(n)
@@ -128,6 +176,7 @@ function fresh(demo=false){
 const find=nid=>nodes.find(n=>n.id===nid)
 let lineFrame=0
 function scheduleLines(){
+  if(linksHidden){scheduleMap();return}
   if(!lineFrame)lineFrame=requestAnimationFrame(()=>{lineFrame=0;lines()})
 }
 function lines(){
@@ -135,6 +184,12 @@ function lines(){
   scheduleMap()
   const svg=$('#stage svg')
   if(!svg)return
+  if(linksHidden){
+    if(svg.childElementCount)svg.replaceChildren()
+    svg.style.display='none'
+    return
+  }
+  svg.style.display=''
   const ns=svg.namespaceURI
   const nodeMap=new Map(nodes.map(n=>[n.id,n]))
   const dims=new Map()
@@ -181,6 +236,7 @@ function lines(){
 }
 function draw(){
   numberAssets()
+  if(typeof syncAllAutoMatchedAssets==='function')syncAllAutoMatchedAssets({fromDraw:true,silentDirty:true})
   link='';highlightPorts()
   cards.disconnect()
   stage.innerHTML='<svg width="3400" height="3500" fill="none" stroke="#6cb8dc" stroke-width="2"></svg>'
@@ -280,6 +336,8 @@ function results(){
         toast('已取消排队，积分已退还')
         await refresh()
       },'sm danger')
+    }else if(j.state==='failed'&&!n.bypassed&&(isWriter(n)||n.kind==='image'||n.kind==='video')){
+      btn(head,'重试',()=>run(n),'sm')
     }
     f.append(head)
     if(j.state==='queued'&&state.worker_alive===false){
@@ -353,6 +411,7 @@ async function save(copy=false){
   if(savingFlow)throw Error("正在保存")
   savingFlow=true
   try{
+  if(typeof syncAllAutoMatchedAssets==='function')syncAllAutoMatchedAssets({live:true})
   if(nodes.length)nodes[0].view={z,panX,panY}
   if(typeof syncGroupsIntoNodes==='function')syncGroupsIntoNodes(nodes)
   const editTemplate=!copy&&$('#shared').checked&&!!state?.user?.admin&&id>0
@@ -478,6 +537,158 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='s'&&!document.querySelector('dialog[open]')){
     e.preventDefault()
     safe(async()=>{await save();toast($('#shared').checked?'模板已保存':'已保存')})()
+  }
+})
+function syncLinksToggleBtn(){
+  const b=$('#toggleLinks')
+  if(!b)return
+  b.setAttribute('aria-pressed',String(linksHidden))
+  b.title=linksHidden?'显示连接线':'隐藏连接线（节省内存与渲染占用）'
+}
+function toggleLinksHidden(next=!linksHidden,notify=true){
+  linksHidden=!!next
+  try{localStorage.setItem('muse.linksHidden',linksHidden?'1':'0')}catch{}
+  syncLinksToggleBtn()
+  lines()
+  if(notify)toast(linksHidden?'已隐藏连接线（关闭连线渲染以节省内存）':'已显示连接线')
+}
+syncLinksToggleBtn()
+$('#toggleLinks')?.addEventListener('click',()=>toggleLinksHidden(!linksHidden,true))
+$('#autoMatchBtn')?.addEventListener('click',safe(async()=>{
+  if(typeof ensureAssetsLoaded==='function')await ensureAssetsLoaded(true)
+  if(typeof autoMatchAssetsToLoadNodes==='function')autoMatchAssetsToLoadNodes({notify:true})
+}))
+
+// OTP signup code input cleanup (digits only, paste-friendly)
+const otpInput=$('#signupFields input[name="code"]')
+if(otpInput){
+  otpInput.addEventListener('input',()=>{
+    const clean=otpInput.value.replace(/\D+/g,'').slice(0,6)
+    if(otpInput.value!==clean)otpInput.value=clean
+  })
+}
+
+// Ctrl+K / Cmd+K Command Palette (cmdk + Kobra pattern)
+function buildCommandItems(){
+  const items=[]
+  const centerWorld=()=>{
+    const area=board.getBoundingClientRect()
+    return [(area.width/2-panX)/z-130,(area.height/2-panY)/z-90]
+  }
+  items.push(
+    {group:'快捷操作',label:'▶ 运行工作流',hint:'按拓扑顺序自动执行',kw:'run workflow 执行 运行',act:()=>typeof runWorkflowAuto==='function'&&runWorkflowAuto()},
+    {group:'快捷操作',label:'自动匹配资产',hint:'按编号匹配资产库到加载节点',kw:'match asset 自动匹配 资产',act:async()=>{if(typeof ensureAssetsLoaded==='function')await ensureAssetsLoaded(true);if(typeof autoMatchAssetsToLoadNodes==='function')autoMatchAssetsToLoadNodes({notify:true})}},
+    {group:'快捷操作',label:linksHidden?'显示连接线':'隐藏连接线（省内存）',hint:'切换 SVG 连线渲染',kw:'links wire hide show 连线 隐藏 显示',act:()=>toggleLinksHidden(!linksHidden,true)},
+    {group:'快捷操作',label:'保存当前工作流',hint:'Ctrl+S',kw:'save 保存',act:async()=>{await save();toast($('#shared').checked?'模板已保存':'已保存')}},
+    {group:'快捷操作',label:'适配画布全览',hint:'Fit',kw:'fit zoom 全览 适配',act:()=>typeof fitView==='function'&&fitView()},
+    {group:'快捷操作',label:'＋ 新建分组框',hint:'批量移动与分镜开关',kw:'group 分组',act:()=>{const [wx,wy]=centerWorld();if(typeof createGroupAt==='function')createGroupAt(wx,wy)}},
+  )
+  if(typeof museTheme!=='undefined'){
+    items.push({
+      group:'外观与性能',
+      label:museTheme.isStill()?'恢复胶片动态背景':'开启静态省电模式',
+      hint:'遵循减少动态效果并暂停背景动效',
+      kw:'motion still pause 动效 静态 省电',
+      act:()=>{const s=museTheme.toggleStill();toast(s?'已开启静态省电模式（动效已暂停）':'已恢复胶片动态背景')},
+    })
+    const themePresets=[[6,'深海蓝 · Ocean Solitude'],[7,'银盐灰 · Silver Gelatin'],[1,'北欧冬 · Nordic Winter'],[2,'东京夜 · Tokyo Midnight']]
+    for(const [idx,name] of themePresets){
+      items.push({
+        group:'外观与性能',
+        label:(museTheme.getTheme()===idx?'✓ ':'')+'切换色板：'+name,
+        hint:'Daly-ui 主题',
+        kw:'theme palette color 色板 主题 '+name,
+        act:()=>{museTheme.setTheme(idx);toast('已切换主题：'+name)},
+      })
+    }
+  }
+  if(typeof choices!=='undefined'){
+    for(const [kind,title,help] of choices){
+      items.push({
+        group:'添加节点',
+        label:'＋ '+title,
+        hint:help,
+        kw:'add node 添加 节点 '+title+' '+help+' '+kind,
+        act:()=>{const [wx,wy]=centerWorld();if(typeof addAt==='function')addAt(kind,wx,wy)},
+      })
+    }
+  }
+  for(const b of (state?.boards||[]).filter(v=>Number(v.mine)&&!Number(v.shared)).slice(0,20)){
+    items.push({
+      group:'我的工作流',
+      label:b.title,
+      hint:'切换工作流',
+      kw:'board workflow 工作流 '+b.title,
+      act:()=>typeof openBoard==='function'&&openBoard(b,false),
+    })
+  }
+  return items
+}
+function openCommandPalette(){
+  const dlg=$('#cmdModal'),input=$('#cmdInput'),listEl=$('#cmdList')
+  if(!dlg||!input||!listEl||!state)return
+  let all=buildCommandItems(),shown=[],active=0
+  const render=()=>{
+    const q=input.value.trim().toLowerCase()
+    shown=q?all.filter(it=>(it.label+' '+it.hint+' '+it.kw+' '+it.group).toLowerCase().includes(q)):all
+    active=0
+    listEl.replaceChildren()
+    if(!shown.length){
+      listEl.append(el('div',{class:'cmdEmpty'},'没有匹配的命令或节点'))
+      return
+    }
+    let lastGroup=''
+    shown.forEach((it,idx)=>{
+      if(it.group!==lastGroup){
+        lastGroup=it.group
+        listEl.append(el('div',{class:'cmdGroup'},it.group))
+      }
+      const row=el('button',{type:'button',class:'cmdItem'+(idx===0?' active':''),role:'option','aria-selected':String(idx===0)})
+      row.append(el('span',{class:'cmdLabel'},it.label),el('small',{class:'cmdHint'},it.hint||''))
+      row.onclick=safe(async()=>{dlg.close();await it.act()})
+      row.onpointermove=()=>{
+        if(active===idx)return
+        const opts=listEl.querySelectorAll('.cmdItem')
+        opts[active]?.classList.remove('active')
+        opts[active]?.setAttribute('aria-selected','false')
+        active=idx
+        opts[active]?.classList.add('active')
+        opts[active]?.setAttribute('aria-selected','true')
+      }
+      listEl.append(row)
+    })
+  }
+  input.value=''
+  input.oninput=render
+  input.onkeydown=e=>{
+    const opts=listEl.querySelectorAll('.cmdItem')
+    if(e.key==='Escape'){e.preventDefault();dlg.close();return}
+    if(!opts.length)return
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      e.preventDefault()
+      opts[active]?.classList.remove('active')
+      opts[active]?.setAttribute('aria-selected','false')
+      active=(active+(e.key==='ArrowDown'?1:-1)+opts.length)%opts.length
+      opts[active]?.classList.add('active')
+      opts[active]?.setAttribute('aria-selected','true')
+      opts[active]?.scrollIntoView({block:'nearest'})
+    }else if(e.key==='Enter'){
+      e.preventDefault()
+      opts[active]?.click()
+    }
+  }
+  dlg.onclick=e=>{if(e.target===dlg)dlg.close()}
+  render()
+  if(!dlg.open)dlg.showModal()
+  input.focus({preventScroll:true})
+}
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='k'){
+    if($('#auth')?.open)return
+    e.preventDefault()
+    const dlg=$('#cmdModal')
+    if(dlg?.open)dlg.close()
+    else openCommandPalette()
   }
 })
 $('#exit').onclick=safe(async()=>{guardFlow();if(unsavedFlows()&&!await uiConfirm('退出将丢失所有标签中未保存的修改，确定退出？',{title:'确认退出',okText:'确认退出',danger:true}))return;await api('logout');clearWorkspace();location.reload()})

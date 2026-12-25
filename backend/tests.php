@@ -64,6 +64,45 @@ check($render['prompt'] === "@图片1 海岸\n日出" && $render['assetSource']=
 $flow['n1']['inputs']=['nb','nc'];
 rejects(fn() => plan($flow,'nw'));
 
+// Fuzzy asset matching: 图片1, 图片01, 图1, #01, #02, 尾帧1, @图片01, split relay, and false-positive guards.
+$pic1 = ['id'=>'np1','kind'=>'loadImage','assetId'=>21,'assetNo'=>1,'title'=>'角色 #01','filename'=>'01_role.png','text'=>''] + $t;
+$pic2 = ['id'=>'np2','kind'=>'loadImage','assetId'=>22,'assetNo'=>2,'title'=>'产品参考图','filename'=>'02_item.png','text'=>''] + $t;
+$vid1 = ['id'=>'nv1','kind'=>'loadVideo','assetId'=>23,'assetNo'=>1,'title'=>'加载视频','filename'=>'clip01.mp4','text'=>''] + $t;
+$aud1 = ['id'=>'na1','kind'=>'loadAudio','assetId'=>24,'assetNo'=>1,'title'=>'加载音频','filename'=>'bgm01.mp3','text'=>''] + $t;
+$tf1 = ['id'=>'nt1','kind'=>'tailFrame','inputs'=>['nv1'],'assetId'=>25,'assetNo'=>3,'title'=>'提取尾帧 1','filename'=>'tail-23.png','text'=>''] + $t;
+$fz1 = ['id'=>'nf1','inputs'=>['np1','np2','nv1','na1'],'text'=>'参考 图片1 和 视频01 以及 音频一'] + $t;
+$imgFz1 = ['id'=>'ni1','from'=>'nf1','inputs'=>['nf1']] + $i;
+$resFz1 = plan(graph([$pic1,$pic2,$vid1,$aud1,$fz1,$imgFz1]), 'ni1')[0];
+check($resFz1['assetSource'] === 21 && ($resFz1['mentionOnly']['@视频1'] ?? 0) === 23 && ($resFz1['mentionOnly']['@音频1'] ?? 0) === 24, 'fuzzy media words');
+
+$fzHash1 = ['id'=>'nf2','inputs'=>['np1','np2'],'text'=>'使用 #01 作为主角参考，构图16:9，配色#01a2ff，邮箱user@163.com'] + $t;
+$imgFz2 = ['id'=>'ni2','from'=>'nf2','inputs'=>['nf2']] + $i;
+$resFz2 = plan(graph([$t,$pic1,$pic2,$fzHash1,$imgFz2]), 'ni2')[0];
+check($resFz2['assetSource'] === 21, 'fuzzy #01 match and false-positive guard');
+
+$fzHash2 = ['id'=>'nf3','inputs'=>['np1','np2'],'text'=>'以 #02 为主体，全角测试：图片０２'] + $t;
+$imgFz3 = ['id'=>'ni3','from'=>'nf3','inputs'=>['nf3']] + $i;
+$resFz3 = plan(graph([$t,$pic1,$pic2,$fzHash2,$imgFz3]), 'ni3')[0];
+check($resFz3['assetSource'] === 22, 'fuzzy #02 and fullwidth 图片０２');
+
+$fzTail = ['id'=>'nf4','inputs'=>['nt1'],'text'=>'衔接 尾帧1 继续推进'] + $t;
+$vidFz4 = ['id'=>'nv4','from'=>'nf4','inputs'=>['nf4']] + $v;
+$resFz4 = plan(graph([$vid1,$tf1,$fzTail,$vidFz4]), 'nv4')[0];
+check($resFz4['assetSource'] === 25 && empty($resFz4['mentionOnly']), 'tailFrame referenced via text resolves as image');
+
+$spSrc = ['id'=>'nsp0','inputs'=>['np1'],'text'=>'原稿 图片1'] + $t;
+$spW = ['id'=>'nspw','inputs'=>['nsp0'],'generator'=>true,'text'=>'导演'] + $t;
+$spNode = ['id'=>'nsp','kind'=>'split','inputs'=>['nspw'],'text'=>''] + $t;
+$spShot = ['id'=>'nsps','inputs'=>['nsp'],'text'=>'分镜1 使用 #01 出场'] + $t;
+$spImg = ['id'=>'nspi','from'=>'nsps','inputs'=>['nsps']] + $i;
+$resSplit = plan(graph([$pic1,$spSrc,$spW,$spNode,$spShot,$spImg]), 'nspi')[0];
+check($resSplit['assetSource'] === 21, 'split node preserves upstream asset lookup');
+
+// Explicit @#01 when disconnected must still reject
+$unwired = ['id'=>'nfw','inputs'=>[],'text'=>'参考 @#01'] + $t;
+$unwiredImg = ['id'=>'niw','from'=>'nfw','inputs'=>['nfw']] + $i;
+rejects(fn() => plan(graph([$pic1,$unwired,$unwiredImg]), 'niw'));
+
 // Output relays preserve their media type. A frame is a private image asset.
 $relay=['id'=>'no','kind'=>'output','inputs'=>['nc'],'text'=>''] + $t;
 $tail=['id'=>'nf','kind'=>'tailFrame','inputs'=>['no'],'assetId'=>15,'assetNo'=>2,'text'=>''] + $t;

@@ -124,34 +124,317 @@ function graph(array $nodes): array {
     return $map;
 }
 
-// Resolve only media explicitly referenced by an upstream text node.
-// A rewritten prompt can retain tags from earlier text nodes.
+// Normalize fullwidth ASCII / punctuation for fuzzy asset reference matching.
+function normalizeAssetText(string $raw): string {
+    static $map = [
+        '＠'=>'@','＃'=>'#','－'=>'-','＿'=>'_','　'=>' ',
+        '０'=>'0','１'=>'1','２'=>'2','３'=>'3','４'=>'4','５'=>'5','６'=>'6','７'=>'7','８'=>'8','９'=>'9',
+        'Ａ'=>'A','Ｂ'=>'B','Ｃ'=>'C','Ｄ'=>'D','Ｅ'=>'E','Ｆ'=>'F','Ｇ'=>'G','Ｈ'=>'H','Ｉ'=>'I','Ｊ'=>'J','Ｋ'=>'K','Ｌ'=>'L','Ｍ'=>'M',
+        'Ｎ'=>'N','Ｏ'=>'O','Ｐ'=>'P','Ｑ'=>'Q','Ｒ'=>'R','Ｓ'=>'S','Ｔ'=>'T','Ｕ'=>'U','Ｖ'=>'V','Ｗ'=>'W','Ｘ'=>'X','Ｙ'=>'Y','Ｚ'=>'Z',
+        'ａ'=>'a','ｂ'=>'b','ｃ'=>'c','ｄ'=>'d','ｅ'=>'e','ｆ'=>'f','ｇ'=>'g','ｈ'=>'h','ｉ'=>'i','ｊ'=>'j','ｋ'=>'k','ｌ'=>'l','ｍ'=>'m',
+        'ｎ'=>'n','ｏ'=>'o','ｐ'=>'p','ｑ'=>'q','ｒ'=>'r','ｓ'=>'s','ｔ'=>'t','ｕ'=>'u','ｖ'=>'v','ｗ'=>'w','ｘ'=>'x','ｙ'=>'y','ｚ'=>'z',
+    ];
+    return strtr($raw, $map);
+}
+
+function cnAssetNum(string $raw): int {
+    $s = trim($raw);
+    if ($s === '') return 0;
+    if (preg_match('/^0*([1-9][0-9]*)$/', $s, $m)) {
+        $v = (int)$m[1];
+        return ($v >= 1 && $v <= 999999) ? $v : 0;
+    }
+    $map = ['零'=>0,'一'=>1,'二'=>2,'两'=>2,'三'=>3,'四'=>4,'五'=>5,'六'=>6,'七'=>7,'八'=>8,'九'=>9];
+    $chars = preg_split('//u', $s, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    $len = count($chars);
+    if ($len === 1) {
+        if ($chars[0] === '十') return 10;
+        return $map[$chars[0]] ?? 0;
+    }
+    if ($len === 2 && $chars[0] === '十' && isset($map[$chars[1]])) return 10 + $map[$chars[1]];
+    if ($len === 2 && $chars[1] === '十' && isset($map[$chars[0]])) return $map[$chars[0]] * 10;
+    if ($len === 3 && $chars[1] === '十' && isset($map[$chars[0]]) && isset($map[$chars[2]])) {
+        return $map[$chars[0]] * 10 + $map[$chars[2]];
+    }
+    return 0;
+}
+
+function assetWordFromToken(string $tok): array {
+    $t = strtolower(trim($tok));
+    if ($t === '尾帧') return ['图片', true];
+    if (in_array($t, ['图片','图','参考图','素材图','首帧图','底图','原图','image','img','pic','photo'], true)) {
+        return ['图片', false];
+    }
+    if (in_array($t, ['视频','video','vid'], true)) return ['视频', false];
+    if (in_array($t, ['音频','配音','audio','bgm'], true)) return ['音频', false];
+    return ['', false];
+}
+
+function extractAssetRefs(string $rawText): array {
+    $norm = normalizeAssetText($rawText);
+    if ($norm === '') return [];
+    $work = $norm;
+    $refs = [];
+    $mask = static function (string &$buf, int $offset, int $len): void {
+        $buf = substr($buf, 0, $offset) . str_repeat(' ', $len) . substr($buf, $offset + $len);
+    };
+
+    // 1. Explicit @ + media word + number (e.g. @图片1, @图片01, @图1, @尾帧1, @视频01, @音频1, @img01)
+    if (preg_match_all('/@\s*(参考图|素材图|首帧图|底图|原图|图片|图|尾帧|视频|音频|配音|image|img|pic|photo|video|vid|audio|bgm)\s*(?:[#\-_]\s*)?(0*[1-9][0-9]*|[一二三四五六七八九十两]{1,3})(?![0-9a-zA-Z]|[:：\/]\d)/iu', $work, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[0] as $idx => $full) {
+            $num = cnAssetNum($ms[2][$idx][0]);
+            if ($num < 1) continue;
+            [$word, $preferTail] = assetWordFromToken($ms[1][$idx][0]);
+            if ($word === '') continue;
+            $refs[] = ['explicit' => true, 'word' => $word, 'preferTail' => $preferTail, 'num' => $num, 'name' => '', 'raw' => trim($full[0]), 'pos' => $full[1]];
+            $mask($work, $full[1], strlen($full[0]));
+        }
+    }
+
+    // 2. Explicit @ + #/keyword/number (e.g. @#01, @#1, @01, @1, @素材01, @资产#01)
+    if (preg_match_all('/(?<![a-zA-Z0-9._+-])@\s*(?:#\s*|(?:素材|资产|节点)\s*#?\s*)?(0*[1-9][0-9]*)(?![0-9a-zA-Z.]|[:：\/]\d)/u', $work, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[0] as $idx => $full) {
+            $num = cnAssetNum($ms[1][$idx][0]);
+            if ($num < 1) continue;
+            $refs[] = ['explicit' => true, 'word' => '', 'preferTail' => false, 'num' => $num, 'name' => '', 'raw' => trim($full[0]), 'pos' => $full[1]];
+            $mask($work, $full[1], strlen($full[0]));
+        }
+    }
+
+    // 3a. Fuzzy 2+ char Chinese media word + number (e.g. 图片1, 图片01, 图片 1, 图片#01, 参考图1, 尾帧1, 视频01, 音频1)
+    if (preg_match_all('/(参考图|素材图|首帧图|底图|原图|图片|尾帧|视频|音频|配音)\s*(?:[#\-_]\s*)?(0*[1-9][0-9]*|[一二三四五六七八九十两]{1,3})(?![0-9a-zA-Z%]|[:：\/.]\d)/u', $work, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[0] as $idx => $full) {
+            $num = cnAssetNum($ms[2][$idx][0]);
+            if ($num < 1) continue;
+            [$word, $preferTail] = assetWordFromToken($ms[1][$idx][0]);
+            if ($word === '') continue;
+            $refs[] = ['explicit' => false, 'word' => $word, 'preferTail' => $preferTail, 'num' => $num, 'name' => '', 'raw' => trim($full[0]), 'pos' => $full[1]];
+            $mask($work, $full[1], strlen($full[0]));
+        }
+    }
+
+    // 3b. Fuzzy single-char 图 + number (e.g. 图1, 图01, 图#01), avoiding 构图/地图/蓝图/意图/试图/企图/宏图/版图/贪图/妄图
+    if (preg_match_all('/(?<![构地蓝意试企宏版贪妄])图\s*(?:[#\-_]\s*)?(0*[1-9][0-9]*|[一二三四五六七八九十两]{1,3})(?![0-9a-zA-Z%秒分]|[:：\/.]\d)/u', $work, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[0] as $idx => $full) {
+            $num = cnAssetNum($ms[1][$idx][0]);
+            if ($num < 1) continue;
+            $refs[] = ['explicit' => false, 'word' => '图片', 'preferTail' => false, 'num' => $num, 'name' => '', 'raw' => trim($full[0]), 'pos' => $full[1]];
+            $mask($work, $full[1], strlen($full[0]));
+        }
+    }
+
+    // 3c. Fuzzy English media word + number (e.g. img1, img01, image 01, video1, audio1)
+    if (preg_match_all('/(?<![a-zA-Z0-9_])(image|img|pic|photo|video|vid|audio|bgm)\s*(?:[#\-_]\s*)?(0*[1-9][0-9]*)(?![0-9a-zA-Z%]|[:：\/.]\d)/iu', $work, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[0] as $idx => $full) {
+            $num = cnAssetNum($ms[2][$idx][0]);
+            if ($num < 1) continue;
+            [$word, $preferTail] = assetWordFromToken($ms[1][$idx][0]);
+            if ($word === '') continue;
+            $refs[] = ['explicit' => false, 'word' => $word, 'preferTail' => $preferTail, 'num' => $num, 'name' => '', 'raw' => trim($full[0]), 'pos' => $full[1]];
+            $mask($work, $full[1], strlen($full[0]));
+        }
+    }
+
+    // 4a. Fuzzy 素材/资产/节点 + number (e.g. 素材01, 资产#01, 节点#1)
+    if (preg_match_all('/(?:素材|资产|节点)\s*(?:[#\-_]\s*)?(0*[1-9][0-9]*)(?![0-9a-zA-Z%]|[:：\/.]\d)/u', $work, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[0] as $idx => $full) {
+            $num = cnAssetNum($ms[1][$idx][0]);
+            if ($num < 1) continue;
+            $refs[] = ['explicit' => false, 'word' => '', 'preferTail' => false, 'num' => $num, 'name' => '', 'raw' => trim($full[0]), 'pos' => $full[1]];
+            $mask($work, $full[1], strlen($full[0]));
+        }
+    }
+
+    // 4b. Fuzzy #01 / #1 standalone hash reference (no space after #, excludes ## headings & hex colors)
+    if (preg_match_all('/(?<![#a-zA-Z0-9])#(0*[1-9][0-9]*)(?![0-9a-zA-Z%#]|[:：\/.]\d)/u', $work, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[0] as $idx => $full) {
+            $num = cnAssetNum($ms[1][$idx][0]);
+            if ($num < 1) continue;
+            $refs[] = ['explicit' => false, 'word' => '', 'preferTail' => false, 'num' => $num, 'name' => '', 'raw' => trim($full[0]), 'pos' => $full[1]];
+            $mask($work, $full[1], strlen($full[0]));
+        }
+    }
+
+    // 5. Optional @title / @filename match (non-strict: only resolves when an asset title/filename matches)
+    if (preg_match_all('/(?<![a-zA-Z0-9._+-])@([^\s@，。；：、！？,.!?;:()（）\[\]【】]{1,32})/u', $work, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[0] as $idx => $full) {
+            $name = trim($ms[1][$idx][0]);
+            if ($name === '') continue;
+            $refs[] = ['explicit' => false, 'word' => '', 'preferTail' => false, 'num' => 0, 'name' => $name, 'raw' => trim($full[0]), 'pos' => $full[1]];
+            $mask($work, $full[1], strlen($full[0]));
+        }
+    }
+
+    usort($refs, static fn(array $a, array $b): int => $a['pos'] <=> $b['pos']);
+    return $refs;
+}
+
+function assetMetaMatchesHash(array $node, int $num): bool {
+    $title = normalizeAssetText((string)($node['title'] ?? ''));
+    $filename = normalizeAssetText((string)($node['filename'] ?? ''));
+    $stem = preg_replace('/\.[a-z0-9]{1,8}$/i', '', $filename) ?? $filename;
+    foreach ([$title, $stem] as $text) {
+        if ($text === '') continue;
+        if (preg_match_all('/(?<![#a-zA-Z0-9])#(0*[1-9][0-9]*)(?![0-9a-zA-Z])/u', $text, $ms)) {
+            foreach ($ms[1] as $d) if (cnAssetNum($d) === $num) return true;
+        }
+    }
+    if ($stem !== '' && preg_match('/^0*([1-9][0-9]*)(?:$|[\s_\-.\x{4e00}-\x{9fa5}])/u', $stem, $m)) {
+        if (cnAssetNum($m[1]) === $num) return true;
+    }
+    return false;
+}
+
+function assetMetaMatchesNum(array $node, int $num): bool {
+    if (assetMetaMatchesHash($node, $num)) return true;
+    $title = normalizeAssetText((string)($node['title'] ?? ''));
+    $filename = normalizeAssetText((string)($node['filename'] ?? ''));
+    $stem = preg_replace('/\.[a-z0-9]{1,8}$/i', '', $filename) ?? $filename;
+    foreach ([$title, $stem] as $text) {
+        if ($text === '') continue;
+        if (preg_match_all('/(?:图片|图|尾帧|视频|音频|素材|资产|img|image|video|audio)\s*[#\-_]?\s*(0*[1-9][0-9]*)(?![0-9])/iu', $text, $ms)) {
+            foreach ($ms[1] as $d) if (cnAssetNum($d) === $num) return true;
+        }
+    }
+    return false;
+}
+
+function resolveAssetCandidates(array $ref, array $candidates): array {
+    if (!$candidates) return [];
+    $kindRank = ['loadImage' => 0, 'tailFrame' => 1, 'loadVideo' => 2, 'loadAudio' => 3];
+    $sortCands = static function (array $list) use ($kindRank): array {
+        usort($list, static fn(array $a, array $b): int =>
+            ($kindRank[$a['node']['kind']] ?? 9) <=> ($kindRank[$b['node']['kind']] ?? 9)
+            ?: ($a['serial'] <=> $b['serial'])
+        );
+        return $list;
+    };
+
+    if ($ref['name'] !== '') {
+        $q = strtolower(normalizeAssetText($ref['name']));
+        $exact = [];
+        $partial = [];
+        foreach ($candidates as $c) {
+            $title = strtolower(normalizeAssetText((string)($c['node']['title'] ?? '')));
+            $file = strtolower(normalizeAssetText((string)($c['node']['filename'] ?? '')));
+            $stem = preg_replace('/\.[a-z0-9]{1,8}$/i', '', $file) ?? $file;
+            if (($title !== '' && $title === $q) || ($file !== '' && $file === $q) || ($stem !== '' && $stem === $q)) {
+                $exact[] = $c;
+            } elseif (strlen($q) >= 2 && (($title !== '' && str_contains($title, $q)) || ($stem !== '' && str_contains($stem, $q)))) {
+                $partial[] = $c;
+            }
+        }
+        if ($exact) return $sortCands($exact);
+        return count($partial) === 1 ? $partial : [];
+    }
+
+    $num = (int)$ref['num'];
+    if ($num < 1) return [];
+
+    if ($ref['word'] !== '') {
+        $pool = array_values(array_filter($candidates, static fn(array $c): bool => $c['word'] === $ref['word']));
+        if (!$pool) return [];
+        if (!empty($ref['preferTail'])) {
+            $tails = array_values(array_filter($pool, static fn(array $c): bool => $c['node']['kind'] === 'tailFrame'));
+            $m = array_values(array_filter($tails, static fn(array $c): bool => $c['tailOrdinal'] === $num || assetMetaMatchesNum($c['node'], $num) || $c['assetNo'] === $num));
+            if ($m) return $sortCands($m);
+        }
+        $byNo = array_values(array_filter($pool, static fn(array $c): bool => $c['assetNo'] === $num));
+        if ($byNo) return $sortCands($byNo);
+        $byMeta = array_values(array_filter($pool, static fn(array $c): bool => assetMetaMatchesNum($c['node'], $num)));
+        if ($byMeta) return $sortCands($byMeta);
+        $byAssetId = array_values(array_filter($pool, static fn(array $c): bool => $c['assetId'] === $num));
+        if ($byAssetId) return $sortCands($byAssetId);
+        return [];
+    }
+
+    // Generic hash/number reference (#01, #1, @#01, 素材01, 资产#01) — match by assetNo (1/01, 2/02), NOT canvas node serial
+    $byMeta = array_values(array_filter($candidates, static fn(array $c): bool => assetMetaMatchesHash($c['node'], $num)));
+    if ($byMeta) return $sortCands($byMeta);
+    $byNo = array_values(array_filter($candidates, static fn(array $c): bool => $c['assetNo'] === $num));
+    if ($byNo) return $sortCands($byNo);
+    $byAssetId = array_values(array_filter($candidates, static fn(array $c): bool => $c['assetId'] === $num));
+    if ($byAssetId) return $sortCands($byAssetId);
+    return [];
+}
+
+// Resolve media referenced (strictly or fuzzily) by an upstream text node.
+// A rewritten or split prompt can retain references to earlier upstream asset nodes.
 function promptAssets(array $map, array $text): array {
-    preg_match_all('/@(图片|视频|音频)[1-9][0-9]*/u', $text['text'], $matches);
-    $wanted = array_fill_keys($matches[0], true);
-    if (!$wanted) return [];
+    $refs = extractAssetRefs((string)($text['text'] ?? ''));
+    if (!$refs) return [];
     $labels = ['tailFrame'=>'图片','loadImage'=>'图片', 'loadVideo'=>'视频', 'loadAudio'=>'音频'];
+
+    // Build 1-based canvas serial numbers and fallback assetNos consistent with frontend order.
+    $serialOf = [];
+    $fallbackNo = [];
+    $tailOrdOf = [];
+    $wordCounters = [];
+    $tailCounter = 0;
+    $idx = 0;
+    foreach ($map as $nid => $node) {
+        $idx++;
+        $serialOf[$nid] = $idx;
+        if (!isset($labels[$node['kind']])) continue;
+        $w = $labels[$node['kind']];
+        if ($node['kind'] === 'tailFrame') $tailOrdOf[$nid] = ++$tailCounter;
+        if (is_int($node['assetNo'] ?? null) && $node['assetNo'] >= 1) {
+            $fallbackNo[$nid] = $node['assetNo'];
+        } else {
+            $wordCounters[$w] = ($wordCounters[$w] ?? 0) + 1;
+            $fallbackNo[$nid] = $wordCounters[$w];
+        }
+    }
+
+    // Collect connected upstream asset nodes (traversing text and split relays).
     $queue = [$text];
-    $seen = $found = [];
+    $seen = [];
+    $upstream = [];
     while ($queue) {
         $node = array_pop($queue);
         if (isset($seen[$node['id']])) continue;
         $seen[$node['id']] = true;
         foreach ($node['inputs'] ?? [] as $id) {
+            if (!isset($map[$id])) continue;
             $a = $map[$id];
-            if ($a['kind'] === 'text') {
+            if (in_array($a['kind'], ['text', 'split'], true)) {
                 $queue[] = $a;
                 continue;
             }
-            if (!isset($labels[$a['kind']]) || !is_int($a['assetNo'] ?? null)) continue;
-            $tag = '@'.$labels[$a['kind']].$a['assetNo'];
-            if (!isset($wanted[$tag])) continue;
-            check(!isset($found[$tag]) || $found[$tag]['id']===$id, $tag.' 编号重复');
-            check(is_int($a['assetId'] ?? null) && $a['assetId']>0, '请先加载 '.$tag);
-            $found[$tag]=$a;
+            if (!isset($labels[$a['kind']])) continue;
+            if (isset($upstream[$id])) continue;
+            $upstream[$id] = [
+                'node' => $a,
+                'word' => $labels[$a['kind']],
+                'assetNo' => $fallbackNo[$id] ?? 0,
+                'serial' => $serialOf[$id] ?? 0,
+                'tailOrdinal' => $tailOrdOf[$id] ?? 0,
+                'assetId' => is_int($a['assetId'] ?? null) ? $a['assetId'] : 0,
+            ];
         }
     }
-    foreach ($wanted as $tag => $_) check(isset($found[$tag]), '请先连接 '.$tag.' 对应的素材节点');
+    $candidates = array_values($upstream);
+    $found = [];
+
+    foreach ($refs as $ref) {
+        $matches = resolveAssetCandidates($ref, $candidates);
+        if (!$matches) {
+            if ($ref['explicit']) {
+                $label = $ref['word'] !== '' ? ('@' . $ref['word'] . $ref['num']) : $ref['raw'];
+                check(false, '请先连接 ' . $label . ' 对应的素材节点');
+            }
+            continue;
+        }
+        if ($ref['word'] !== '' && count($matches) > 1 && $matches[0]['assetNo'] === $ref['num'] && $matches[1]['assetNo'] === $ref['num']) {
+            check(false, '@' . $ref['word'] . $ref['num'] . ' 编号重复');
+        }
+        $picked = $matches[0];
+        $a = $picked['node'];
+        $tag = '@' . $picked['word'] . $picked['assetNo'];
+        check(!isset($found[$tag]) || $found[$tag]['id'] === $a['id'], $tag . ' 编号重复');
+        check(is_int($a['assetId'] ?? null) && $a['assetId'] > 0, '请先加载 ' . $tag);
+        $found[$tag] = $a;
+    }
     return $found;
 }
 
@@ -172,7 +455,7 @@ function plan(array $map, string $id): array {
             if (in_array($input['kind'],['loadImage','tailFrame'],true)) $images[$key]=$input;
             if ($input['kind']!=='text') continue;
             foreach (promptAssets($map,$input) as $tag=>$asset) {
-                if ($asset['kind']==='loadImage') $images[$asset['id']]=$asset;
+                if (in_array($asset['kind'], ['loadImage', 'tailFrame'], true)) $images[$asset['id']]=$asset;
                 else $n['mentionOnly'][$tag]=$asset['assetId'];
             }
         }

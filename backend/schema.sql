@@ -72,6 +72,7 @@ CREATE TABLE jobs (
  remote VARCHAR(255) NULL,
  media TEXT NULL,
  local_media VARCHAR(120) NULL,
+ asset_name VARCHAR(120) NOT NULL DEFAULT '',
  error VARCHAR(500) NULL,
  node VARCHAR(40),
  source_id BIGINT NULL,

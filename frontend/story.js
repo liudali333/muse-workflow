@@ -25,6 +25,7 @@ function changeInput(n,port){
     const a=find(k)
     const use=portNames[signalOf(a)]||'输入'
     btn(side,use+' · #'+(nodes.indexOf(a)+1)+' '+nodeTitle(a)+' ×',()=>{
+      if(typeof markManualDisconnectAsset==='function')markManualDisconnectAsset(n,k)
       disconnect(n,k);dirty=true;draw();$('#modal').close()
     })
   }
