@@ -109,9 +109,22 @@ function api(array $p): mixed {
 
     if ($op === 'pool_push_cookie') {
         $grant = poolVerifyImportToken((string)($p['token'] ?? ''));
+        $reqName = trim((string)($p['name'] ?? ''));
+        $existingId = 0;
+        if ($reqName !== '') {
+            ensurePoolOwnerColumn();
+            $existingRow = query('SELECT id, owner_id, mode FROM muse_accounts WHERE name=?', $reqName)->fetch();
+            if ($existingRow) {
+                check(!str_starts_with((string)$existingRow['mode'], 'model_'), '名称已被在线模型占用，请更换名称');
+                if (!$grant['admin']) {
+                    check((int)$existingRow['owner_id'] === $grant['uid'], '名称已被占用，请更换账号名');
+                }
+                $existingId = (int)$existingRow['id'];
+            }
+        }
         $accId = poolSave([
-            'id' => 0,
-            'name' => trim((string)($p['name'] ?? '')),
+            'id' => $existingId,
+            'name' => $reqName,
             'mode' => 'muse_cookie',
             'scope' => $grant['scope'],
             'base_url' => 'https://muse.ai',
@@ -120,7 +133,7 @@ function api(array $p): mixed {
             'max_concurrency' => (int)($p['max_concurrency'] ?? 1),
         ], $grant['uid'], $grant['admin']);
         $saved = poolGet($accId);
-        return ['ok' => true, 'id' => $accId, 'name' => (string)($saved['name'] ?? '')];
+        return ['ok' => true, 'id' => $accId, 'name' => (string)($saved['name'] ?? ''), 'updated' => $existingId > 0];
     }
 
     if ($op==='send_code') return sendSignupCode(emailAddress((string)($p['name']??'')));
@@ -176,6 +189,9 @@ function api(array $p): mixed {
             'admin_mail','admin_mail_test','admin_mail_save'=>mailAdmin($op,$p),
             'admin_dashboard'=>adminDashboard(),
             'admin_proxy_test'=>adminProxyTest(),
+            'admin_mihomo_list'=>adminMihomoList(),
+            'admin_mihomo_select'=>adminMihomoSelect($p),
+            'admin_mihomo_test'=>adminMihomoTestGroup($p),
             'admin_page'=>adminPage($p),
             'admin_credit'=>adjustCredits($uid,$p),
             'admin_order_sync'=>queryWxOrder((string)($p['order'] ?? '')),
@@ -349,10 +365,52 @@ function api(array $p): mixed {
         return query('SELECT * FROM boards WHERE id=? AND (owner=? OR shared=1)', $id, $uid)->fetch();
     }
 
+    if ($op === 'assets_list') {
+        return listUserAssets($uid);
+    }
+    if ($op === 'merge_workflow_videos') {
+        return mergeWorkflowVideos($uid, $id, is_array($p['job_ids'] ?? null) ? $p['job_ids'] : [], (string)($p['title'] ?? ''));
+    }
+    if ($op === 'clone_template') {
+        $tpl = query('SELECT id, title, graph FROM boards WHERE id=? AND shared=1', $id)->fetch();
+        check((bool)$tpl, '模板不存在或已删除');
+        $tplNodes = json_decode((string)$tpl['graph'], true, 32, JSON_THROW_ON_ERROR);
+        if (is_array($tplNodes)) {
+            foreach ($tplNodes as &$item) {
+                if (is_array($item)) unset($item['assetId'], $item['filename']);
+            }
+            unset($item);
+        }
+        $cleanTitle = trim((string)$tpl['title']) ?: '未命名工作流';
+        query('INSERT INTO boards(title, graph, shared, owner) VALUES(?, ?, 0, ?)', $cleanTitle, json_encode($tplNodes, JSON_THROW_ON_ERROR), $uid);
+        return ['id' => (int)db()->lastInsertId(), 'version' => 1, 'title' => $cleanTitle];
+    }
+    if ($op === 'rename_board') {
+        $title = trim((string)($p['title'] ?? ''));
+        check($title !== '' && strlen($title) <= 80, '请填写名称，最多 80 字节');
+        beginWriteTransaction();
+        $b = query('SELECT id, owner, shared, version FROM boards WHERE id=?' . forUpdateSql(), $id)->fetch();
+        check((bool)$b, '工作流或模板不存在');
+        if ((int)$b['shared'] === 1) {
+            check((bool)$u['admin'], '仅管理员可重命名模板');
+        } else {
+            check((int)$b['owner'] === $uid, '无权重命名此工作流');
+        }
+        check(query('UPDATE boards SET title=?, version=version+1 WHERE id=?', $title, $id)->rowCount() === 1, '重命名失败');
+        db()->commit();
+        return ['id' => $id, 'title' => $title, 'version' => (int)$b['version'] + 1];
+    }
+
     if ($op === 'delete_board') {
         beginWriteTransaction();
-        $b = query('SELECT id FROM boards WHERE id=? AND owner=? AND shared=0' . forUpdateSql(), $id, $uid)->fetch();
+        $b = query('SELECT id, owner, shared FROM boards WHERE id=?' . forUpdateSql(), $id)->fetch();
         check((bool)$b, '工作流不存在或无权删除');
+        if ((int)$b['shared'] === 1) {
+            check((bool)$u['admin'], '仅管理员可删除模板');
+            check(query('DELETE FROM boards WHERE id=? AND shared=1', $id)->rowCount() === 1, '删除模板失败');
+            return db()->commit();
+        }
+        check((int)$b['owner'] === $uid, '工作流不存在或无权删除');
         check(
             !query("SELECT id FROM jobs WHERE owner=? AND board=? AND state IN ('queued','running','poll') LIMIT 1", $uid, $id)->fetchColumn(),
             '该工作流仍有进行中的任务，请等待完成后再删除'
@@ -362,21 +420,30 @@ function api(array $p): mixed {
     }
 
     if ($op === 'save') {
-        check(empty($p['shared']) || ($u['admin'] && !$id && !empty($p['publish'])), '模板只能单独发布');
-        if (!empty($p['shared'])) {
+        $wantShared = !empty($p['shared']);
+        if ($wantShared) {
+            check((bool)$u['admin'], '仅管理员可发布或编辑模板');
+            check(!$id ? !empty($p['publish']) : true, '模板只能单独发布或由管理员编辑');
             foreach ($p['nodes'] as &$item) unset($item['assetId'], $item['filename']);
             unset($item);
         }
         graph($p['nodes']);
         $title = trim((string)$p['title']);
         check($title !== '' && strlen($title) <= 80, '请填写工作流名称，最多 80 字节');
-        $args = [$title, json_encode($p['nodes'], JSON_THROW_ON_ERROR), (int)!empty($p['shared']), $uid];
+        $graphJson = json_encode($p['nodes'], JSON_THROW_ON_ERROR);
         if (!$id) {
-            query('INSERT INTO boards(title,graph,shared,owner) VALUES(?,?,?,?)', ...$args);
+            query('INSERT INTO boards(title,graph,shared,owner) VALUES(?,?,?,?)', $title, $graphJson, (int)$wantShared, $uid);
             return ['id' => (int)db()->lastInsertId(), 'version' => 1];
         }
+        if ($wantShared) {
+            check(
+                query('UPDATE boards SET title=?,graph=?,version=version+1 WHERE id=? AND version=? AND shared=1', $title, $graphJson, $id, (int)$p['version'])->rowCount() === 1,
+                '模板已被更新，请重新打开后再保存'
+            );
+            return ['id' => $id, 'version' => (int)$p['version'] + 1];
+        }
         check(
-            query('UPDATE boards SET title=?,graph=?,shared=?,version=version+1 WHERE owner=? AND id=? AND version=? AND shared=0', ...[...$args, $id, (int)$p['version']])->rowCount() === 1,
+            query('UPDATE boards SET title=?,graph=?,shared=0,version=version+1 WHERE owner=? AND id=? AND version=? AND shared=0', $title, $graphJson, $uid, $id, (int)$p['version'])->rowCount() === 1,
             '工作流已更新，请重新打开或另存副本'
         );
         return ['id' => $id, 'version' => (int)$p['version'] + 1];
@@ -475,6 +542,12 @@ try {
         $uid=(int)($_SESSION['uid'] ?? 0);
         session_write_close();
         echo json_encode(uploadAsset($uid,(string)$_GET['upload'],$_FILES['asset'] ?? []));
+        exit;
+    }
+    if (isset($_GET['upload_merged'])) {
+        $uid=(int)($_SESSION['uid'] ?? 0);
+        session_write_close();
+        echo json_encode(uploadMergedVideo($uid, (int)($_GET['board'] ?? 0), (int)($_GET['duration'] ?? 10), (string)($_GET['title'] ?? ''), $_FILES['asset'] ?? []));
         exit;
     }
     $payload = json_decode((string)file_get_contents('php://input'), true, 32, JSON_THROW_ON_ERROR);

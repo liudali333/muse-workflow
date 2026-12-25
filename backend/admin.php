@@ -164,6 +164,113 @@ function adminProxyTest(): array {
     return ['ok' => true, 'code' => $code, 'ms' => $ms, 'proxy' => $proxy !== '' ? maskProxyUrl($proxy) : '直连'];
 }
 
+function mihomoConfig(): array {
+    $api = trim((string)(getenv('MIHOMO_API') ?: appConfig('mihomo_api', '')));
+    $secret = trim((string)(getenv('MIHOMO_SECRET') ?: appConfig('mihomo_secret', '')));
+    if ($api === '' && is_file('/www/server/mihomo/config.yaml') && is_readable('/www/server/mihomo/config.yaml')) {
+        $yaml = (string)@file_get_contents('/www/server/mihomo/config.yaml');
+        if (preg_match('/^\s*external-controller:\s*[\'"]?([^\s\'"]+)[\'"]?/m', $yaml, $m)) {
+            $ctrl = $m[1];
+            if (str_starts_with($ctrl, ':')) $ctrl = '127.0.0.1' . $ctrl;
+            $ctrl = str_replace('0.0.0.0:', '127.0.0.1:', $ctrl);
+            $api = str_starts_with($ctrl, 'http') ? $ctrl : ('http://' . $ctrl);
+        }
+        if ($secret === '' && preg_match('/^\s*secret:\s*[\'"]?([^\r\n\'"]*)[\'"]?/m', $yaml, $m)) {
+            $secret = trim($m[1]);
+        }
+    }
+    if ($api === '') $api = 'http://127.0.0.1:9090';
+    return ['api' => rtrim($api, '/'), 'secret' => $secret];
+}
+
+function mihomoRequest(string $method, string $path, ?array $body = null, int $timeout = 8): array {
+    $cfg = mihomoConfig();
+    $ch = curl_init($cfg['api'] . $path);
+    $headers = ['Accept: application/json'];
+    if ($cfg['secret'] !== '') {
+        $headers[] = 'Authorization: Bearer ' . $cfg['secret'];
+    }
+    if ($body !== null) {
+        $headers[] = 'Content-Type: application/json';
+    }
+    $opts = [
+        CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_HTTPHEADER => $headers,
+    ];
+    if ($body !== null) {
+        $opts[CURLOPT_POSTFIELDS] = json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+    }
+    curl_setopt_array($ch, $opts);
+    $raw = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    if ($raw === false || $code <= 0) {
+        throw new DomainException('无法连接 Mihomo 控制接口（' . $cfg['api'] . '）：' . ($err ?: '请确认已开启 external-controller'));
+    }
+    if ($code === 401) {
+        throw new DomainException('Mihomo 控制接口鉴权失败，请在 backend/config.php 配置 mihomo_secret');
+    }
+    if ($code === 204) return [];
+    $json = json_decode($raw, true);
+    if ($code < 200 || $code >= 300) {
+        $msg = is_array($json) ? (string)($json['message'] ?? $raw) : $raw;
+        throw new DomainException('Mihomo 返回异常（HTTP ' . $code . '）：' . mb_substr($msg, 0, 180));
+    }
+    return is_array($json) ? $json : [];
+}
+
+function adminMihomoList(): array {
+    $res = mihomoRequest('GET', '/proxies', null, 5);
+    $proxies = is_array($res['proxies'] ?? null) ? $res['proxies'] : [];
+    $groups = [];
+    foreach ($proxies as $name => $item) {
+        if (!is_array($item)) continue;
+        $type = (string)($item['type'] ?? '');
+        if (!in_array($type, ['Selector', 'URLTest', 'Fallback'], true)) continue;
+        if (in_array($name, ['GLOBAL'], true) && count($proxies) > 2) continue;
+        $all = is_array($item['all'] ?? null) ? $item['all'] : [];
+        $nodes = [];
+        foreach ($all as $nName) {
+            $nodeObj = $proxies[$nName] ?? null;
+            $hist = is_array($nodeObj['history'] ?? null) ? $nodeObj['history'] : [];
+            $last = $hist ? end($hist) : null;
+            $delay = is_array($last) && isset($last['delay']) ? (int)$last['delay'] : null;
+            $nodes[] = [
+                'name' => (string)$nName,
+                'type' => (string)($nodeObj['type'] ?? ''),
+                'delay' => $delay,
+            ];
+        }
+        $groups[] = [
+            'name' => (string)$name,
+            'type' => $type,
+            'now' => (string)($item['now'] ?? ''),
+            'nodes' => $nodes,
+        ];
+    }
+    return ['api' => mihomoConfig()['api'], 'groups' => $groups];
+}
+
+function adminMihomoSelect(array $p): array {
+    $group = trim((string)($p['group'] ?? ''));
+    $node = trim((string)($p['node'] ?? ''));
+    check($group !== '' && $node !== '', '请选择代理分组和目标节点');
+    mihomoRequest('PUT', '/proxies/' . rawurlencode($group), ['name' => $node], 5);
+    return ['ok' => true, 'group' => $group, 'now' => $node];
+}
+
+function adminMihomoTestGroup(array $p): array {
+    $group = trim((string)($p['group'] ?? ''));
+    check($group !== '', '请选择代理分组');
+    $url = 'https://www.gstatic.com/generate_204';
+    $res = mihomoRequest('GET', '/group/' . rawurlencode($group) . '/delay?timeout=4000&url=' . rawurlencode($url), null, 15);
+    return ['ok' => true, 'delays' => $res];
+}
+
 function adminDashboard(): array {
     return [
         'users'=>query('SELECT COUNT(*) AS total, COALESCE(SUM(balance),0) AS balance FROM users')->fetch(),

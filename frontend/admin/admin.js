@@ -76,18 +76,19 @@ function table(parent,headers,rows,empty='没有符合条件的记录'){
 function overview(d){
   const dest=$('#dashboard'),cards=el('div',{class:'metrics'})
   dest.replaceChildren(cards)
-  for(const [label,value,info,where] of [
-    ['注册用户',num(d.users.total),'剩余积分 '+num(d.users.balance),'users'],
-    ['累计微信实收',money(d.paid.amount),'已支付 '+num(d.paid.total)+' 笔','orders'],
-    ['可用 Muse 账号',d.pool.available+' / '+d.pool.total,'不含独立在线模型','pool'],
-    ['进行中任务',num(d.jobs.active),'待人工核对 '+num(d.jobs.review)+' 笔 · Worker '+(d.worker?.alive?'在线':'离线'),'jobs']
-  ]){
-    const b=btn(cards,'',()=>navigate(where,where==='jobs'&&Number(d.jobs.review)?'review':''),'metric')
+  const kpis=[
+    ['注册用户',num(d.users.total),'剩余积分 '+num(d.users.balance),'users',''],
+    ['累计微信实收',money(d.paid.amount),'已支付 '+num(d.paid.total)+' 笔','orders',''],
+    ['可用 Muse 账号',d.pool.available+' / '+d.pool.total,'不含独立在线模型','pool',''],
+    ['进行中任务',num(d.jobs.active),'待人工核对 '+num(d.jobs.review)+' 笔 · Worker '+(d.worker?.alive?'在线':'离线'),'jobs','span-12']
+  ]
+  for(const [label,value,info,where,span] of kpis){
+    const b=btn(cards,'',()=>navigate(where,where==='jobs'&&Number(d.jobs.review)?'review':''),'metric'+(span?' '+span:''))
     b.append(el('span',{},label),el('b',{},value),el('small',{},info+'   ↗'))
   }
   const px=d.proxy||{}
   const pxState=!px.configured?'直连':(px.ok?'在线':'离线')
-  const pxColor=!px.configured?'#94a3b8':(px.ok?'#4ade80':'#f87171')
+  const pxColor=!px.configured?'#9aa8b8':(px.ok?'#6ee7b7':'#fb7185')
   const pxInfo=!px.configured
     ?(px.account_proxies?`单号代理 ${px.account_proxies} 个 · 点击测网关`:'未配全局代理 · 点击测网关')
     :`${px.proxy}${px.ms!=null?' · '+px.ms+'ms':''}${px.account_proxies?' · 单号 '+px.account_proxies:''} · 点击测网关`
@@ -96,15 +97,98 @@ function overview(d){
     const r=await api('admin_proxy_test')
     toast(`网关连通正常（${r.proxy} · HTTP ${r.code} · ${r.ms}ms）`)
     await refresh()
-  },'metric')
+  },'metric span-12')
   const pxVal=el('b',{},pxState)
   pxVal.style.color=pxColor
   pxCard.append(el('span',{},'出站代理状态'),pxVal,el('small',{},pxInfo))
-  const recent=el('div',{class:'panel'}),head=el('div',{class:'sectionTop'})
+
+  // Mihomo proxy node switcher panel
+  const mhPanel=el('div',{class:'panel',style:'padding:16px 18px;margin-bottom:16px'})
+  const mhHead=el('div',{class:'sectionTop'})
+  mhHead.append(el('h2',{},'代理节点切换（Mihomo）'))
+  const mhBody=el('div',{style:'display:grid;gap:10px;margin-top:8px'})
+  const loadMihomo=async()=>{
+    mhBody.replaceChildren(el('small',{},'正在读取 Mihomo 节点列表…'))
+    try{
+      const m=await api('admin_mihomo_list')
+      mhBody.replaceChildren()
+      if(!m.groups?.length){
+        mhBody.append(el('small',{},'未检测到可切换的代理分组（请检查 mihomo config.yaml 中的 external-controller）'))
+        return
+      }
+      const ctrlRow=el('div',{class:'row'})
+      const grpSel=el('select',{'aria-label':'代理分组'})
+      for(const g of m.groups) grpSel.add(new Option(`${g.name}（当前：${g.now||'-'}）`,g.name))
+      const nodeSel=el('select',{'aria-label':'目标节点',style:'min-width:260px;flex:1'})
+      const fillNodes=()=>{
+        const g=m.groups.find(x=>x.name===grpSel.value)||m.groups[0]
+        nodeSel.replaceChildren()
+        for(const n of (g?.nodes||[])){
+          const dTxt=n.delay>0?` (${n.delay}ms)`:(n.delay===0?' (超时)':'')
+          nodeSel.add(new Option(n.name+dTxt,n.name))
+        }
+        if(g?.now)nodeSel.value=g.now
+      }
+      grpSel.onchange=fillNodes
+      fillNodes()
+      ctrlRow.append(grpSel,nodeSel)
+      btn(ctrlRow,'切换节点',async()=>{
+        const g=grpSel.value,n=nodeSel.value
+        await api('admin_mihomo_select',{group:g,node:n})
+        toast(`已切换「${g}」→ ${n}，正在测通 Hatch 网关…`)
+        try{
+          const r=await api('admin_proxy_test')
+          toast(`切换成功！网关连通正常（HTTP ${r.code} · ${r.ms}ms）`)
+        }catch(err){
+          toast(`已切换至 ${n}，但网关测试失败：${err.message}`)
+        }
+        await loadMihomo()
+      },'go sm')
+      btn(ctrlRow,'分组测速',async()=>{
+        toast('正在测速，请稍候…')
+        await api('admin_mihomo_test',{group:grpSel.value})
+        toast('测速完成，已更新延迟')
+        await loadMihomo()
+      },'sm')
+      mhBody.append(ctrlRow,el('small',{},`控制接口：${m.api} · 切换节点即时生效，无需重启 Mihomo`))
+    }catch(err){
+      mhBody.replaceChildren(el('small',{class:'error'},err.message))
+    }
+  }
+  btn(mhHead,'刷新节点',loadMihomo,'sm')
+  mhPanel.append(mhHead,mhBody)
+  dest.append(mhPanel)
+  loadMihomo()
+
+  // 24-column lower grid: 16 (Recent Paid) + 8 (System Health & Quick Actions)
+  const lower=el('div',{class:'overview-grid'})
+  const recent=el('div',{class:'panel cf-main'}),head=el('div',{class:'sectionTop'})
   head.append(el('h2',{},'最近到账'))
-  btn(head,'为用户充值',()=>navigate('users'),'go')
-  recent.append(head);dest.append(recent)
+  btn(head,'为用户充值',()=>navigate('users'),'go sm')
+  recent.append(head)
   table(recent,['用户','实收金额','到账积分','到账时间'],d.recent.map(o=>[o.name,money(o.amount),'+'+num(o.points),o.paid]),'暂无微信支付到账记录')
+
+  const health=el('div',{class:'panel cf-side'})
+  health.append(el('h2',{},'运行状态与快捷入口'))
+  const list=el('div',{class:'health-list'})
+  const addHealth=(title,desc,stateLabel,style)=>{
+    const item=el('div',{class:'health-item'})
+    const left=el('div')
+    left.append(el('b',{},title),el('small',{},desc))
+    item.append(left,badge(stateLabel,style))
+    list.append(item)
+  }
+  addHealth('后台 Worker',d.worker?.alive?`PID ${d.worker.pid} · 运行中 ${d.worker.running} 项`:'未检测到心跳，请确认 worker.php 运行',d.worker?.alive?'在线':'离线',d.worker?.alive?'active':'invalid')
+  addHealth('Muse 号池容量',`活跃 ${d.pool.available} / 总计 ${d.pool.total} 个账号`,Number(d.pool.available)>0?'正常':'需补充',Number(d.pool.available)>0?'active':'cooldown')
+  addHealth('出站网络网关',px.detail||'直连模式',pxState,!px.configured?'':(px.ok?'active':'invalid'))
+  const quick=el('div',{class:'quick-links'})
+  btn(quick,'管理 Muse Cookie 号池 →',()=>navigate('pool'),'sm')
+  btn(quick,'查看生成任务队列 →',()=>navigate('jobs',Number(d.jobs.review)?'review':''),'sm')
+  btn(quick,'配置微信充值档位 →',()=>navigate('pricing'),'sm')
+  health.append(list,quick)
+
+  lower.append(recent,health)
+  dest.append(lower)
 }
 function renderList(d){
   const dest=$('#data');dest.replaceChildren()
@@ -172,6 +256,8 @@ async function refresh(){
   }
   if(section==='pool')return
   const dashboard=section==='home'
+  if(dashboard&&!$('#dashboard').children.length)$('#dashboard').replaceChildren(el('div',{class:'loading'},'正在加载运营概览…'))
+  if(!dashboard&&!$('#data').children.length)$('#data').replaceChildren(el('div',{class:'loading'},'正在加载列表数据…'))
   const d=dashboard?await api('admin_dashboard'):await api('admin_page',{section,page,search:$('#search').value.trim(),filter:$('#filter').value})
   if(ticket!==epoch)return
   if(dashboard)overview(d);else renderList(d)

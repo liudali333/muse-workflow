@@ -1,31 +1,46 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-cf-default="6">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#07090f">
+<meta name="theme-color" content="#07111F">
 <meta name="robots" content="noindex,nofollow">
 <title>Muse 管理后台</title>
-<link rel="stylesheet" href="admin.css?v=glass1">
+<link rel="stylesheet" href="../layout.css?v=cine1">
+<link rel="stylesheet" href="admin.css?v=cine3">
 </head>
 <body>
 <section id="gate">
-  <form id="login" method="post" class="panel">
-    <div class="brand"><i>✦</i> MUSE</div>
-    <h1>登录管理后台</h1>
-    <p>使用已有管理员账号登录</p>
-    <label>邮箱或原用户名<input name="name" autocomplete="username" required></label>
-    <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
-    <div id="loginError" class="error" role="alert"></div>
-    <button class="go">登录</button>
-    <a href="../">返回工作流</a>
-  </form>
+  <div class="gateCard">
+    <div class="cf-hero gateHero">
+      <cine-film theme="6" data-speed="0.4" aria-hidden="true"></cine-film>
+      <div class="gateHeroCopy">
+        <div class="brand"><i>✦</i> MUSE</div>
+        <small>ADMIN CONSOLE · CINE FILM</small>
+        <h1>登录管理后台</h1>
+        <p>使用管理员账号管理用户积分、号池健康度与生成任务</p>
+      </div>
+    </div>
+    <form id="login" method="post">
+      <label>邮箱或原用户名<input name="name" autocomplete="username" required></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+      <div id="loginError" class="error" role="alert"></div>
+      <button class="go">登录</button>
+      <a href="../">返回工作流</a>
+    </form>
+  </div>
 </section>
 <div id="shell" hidden>
   <aside>
-    <div class="brand"><i>✦</i> MUSE</div>
+    <div class="asideHero">
+      <cine-film class="cf-strip" theme="6" data-speed="0.32" aria-hidden="true"></cine-film>
+      <div class="brand"><i>✦</i> MUSE</div>
+    </div>
     <nav aria-label="管理菜单"></nav>
-    <div class="account"><span id="who"></span><button id="logout">退出登录</button></div>
+    <div class="account">
+      <span id="who"></span>
+      <button id="logout" class="sm">退出登录</button>
+    </div>
   </aside>
   <main>
     <header>
@@ -91,6 +106,8 @@
   </form>
 </dialog>
 <div id="toast" role="status"></div>
-<script src="../pool-ui.js?v=comfy4"></script>
-<script src="admin.js?v=comfy2"></script>
+<script src="../cine-film.js?v=cine1"></script>
+<script src="../cine-theme.js?v=cine3"></script>
+<script src="../pool-ui.js?v=cine1"></script>
+<script src="admin.js?v=cine2"></script>
 </body></html>
